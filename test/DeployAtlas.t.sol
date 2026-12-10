@@ -29,6 +29,7 @@ contract DeployAtlasTest is Test {
     function setUp() public {
         config = DeployAtlas.Config({
             key: 1,
+            deployMockUsdc: false,
             usdc: deployCode("MockUSDC.sol:MockUSDC"),
             signer: makeAddr("atlas-signer"),
             maxPriceAge: 5,
@@ -43,6 +44,7 @@ contract DeployAtlasTest is Test {
     function testDeployAllAtlasVaultsWithSeparateWiredLpTokens() public {
         DeployAtlas.Deployment memory deployed = _script().run();
         address owner = vm.addr(config.key);
+        assertEq(deployed.usdc, config.usdc);
         PerpDexAtlas perp = PerpDexAtlas(deployed.perp);
         assertEq(perp.owner(), owner);
         assertEq(address(perp.usdc()), config.usdc);
@@ -77,6 +79,17 @@ contract DeployAtlasTest is Test {
         assertEq(ppUSDC(deployed.perpShares).totalSupply(), 0);
         assertEq(opUSDC(deployed.optionShares).totalSupply(), 0);
         assertEq(pmUSDC(deployed.predictionShares).totalSupply(), 0);
+    }
+
+    function testDeployFreshMockUsdcForAllVaults() public {
+        config.deployMockUsdc = true;
+        DeployAtlas.Deployment memory deployed = _script().run();
+        assertTrue(deployed.usdc != config.usdc);
+        assertEq(MockUSDC(deployed.usdc).owner(), vm.addr(config.key));
+        assertEq(MockUSDC(deployed.usdc).decimals(), 6);
+        assertEq(address(PerpDexAtlas(deployed.perp).usdc()), deployed.usdc);
+        assertEq(address(OptionAMMAtlas(deployed.option).usdc()), deployed.usdc);
+        assertEq(address(PredictionMarketAMMAtlas(deployed.prediction).usdc()), deployed.usdc);
     }
 
     function testRejectMissingUsdcContractBeforeBroadcast() public {

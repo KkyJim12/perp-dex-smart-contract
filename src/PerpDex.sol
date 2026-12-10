@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.20;
 
+import {CoinMarginVault} from "./CoinMarginVault.sol";
+
 import "lib/pyth-sdk-solidity/PythStructs.sol";
 import "lib/pyth-sdk-solidity/IPyth.sol";
 import "lib/openzeppelin-contracts/contracts/token/ERC20/ERC20.sol";
@@ -19,6 +21,7 @@ contract PerpDex {
     IppUSDC public ppUSDC; // LP token
 
     address public owner;
+    CoinMarginVault public immutable coinMarginVault;
 
     modifier onlyOwner() {
         require(msg.sender == owner, "Not admin");
@@ -96,11 +99,10 @@ contract PerpDex {
     string[] private pairNames;
     address[] public allUsers;
 
-    uint256 public totalOpenMargin;
+    uint256 public totalOpenMargin; // USDC margin held by this DEX
     uint256 public totalLiquidityRatio; // Sum of all pair liquidity allocation weights
 
-    // Sum of every open position's maximum allowed profit. This is the
-    // amount LPs can lose if every TP is hit, using each position's original cap.
+    // USDC pool exposure. Coin-M reservations are held by the collateral vault.
     uint256 public totalWorstCaseProfit;
     mapping(bytes32 => uint256) public positionWorstCaseProfit;
 
@@ -119,6 +121,7 @@ contract PerpDex {
     int256 public vaultTotalPnL; // Cumulative vault profit/loss
     uint256 public vaultTotalProfit; // Total profit earned by vault
     uint256 public vaultTotalLoss; // Total loss taken by vault
+    mapping(address => bool) private knownUser;
 
     event OpenPosition(
         bytes32 indexed id,
@@ -218,6 +221,7 @@ contract PerpDex {
 
     constructor(address _usdc, address _pyth, address _ppUSDC) {
         _initialize(_usdc, _pyth, _ppUSDC, msg.sender);
+        coinMarginVault = new CoinMarginVault(false);
     }
 
     function _initialize(
@@ -285,10 +289,8 @@ contract PerpDex {
         // If user already had a username, free it
         if (bytes(oldName).length > 0) {
             usernameTaken[oldName] = address(0);
-        } else {
-            // New user → add to allUsers
-            allUsers.push(msg.sender);
         }
+        _trackUser(msg.sender);
 
         // Assign new username
         username[msg.sender] = newName;
@@ -363,17 +365,17 @@ contract PerpDex {
 
     // Helper function to calculate how much ppUSDC user would get for a deposit
     function calculateDepositShares(uint256 depositAmount) external view returns (uint256) {
-        require(depositAmount > 0, "Amount must be > 0");
-        
-        uint256 totalSupply = ppUSDC.totalSupply();
-        uint256 currentTVL = getPoolValue();
-        
-        if (totalSupply == 0) {
-            return _initialLpShares(depositAmount);
-        } else {
-            require(currentTVL > 0, "Pool has no value");
-            return (depositAmount * totalSupply) / currentTVL;
-        }
+        (uint256 shares,) = _quoteLpDeposit(depositAmount);
+        return shares;
+    }
+
+    function _quoteLpDeposit(uint256 amount) internal view returns (uint256 shares, uint256 poolValue) {
+        require(amount > 0, "Amount must be > 0");
+        uint256 supply = ppUSDC.totalSupply();
+        poolValue = getPoolValue();
+        if (supply == 0) return (_initialLpShares(amount), poolValue);
+        require(poolValue > 0, "Pool has no value");
+        shares = (amount * supply) / poolValue;
     }
 
     // Helper function to calculate how much USDC user would get for burning ppUSDC
@@ -390,22 +392,7 @@ contract PerpDex {
     }
 
     function depositLP(uint256 amount) external {
-        require(amount > 0, "Amount must be > 0");
-        
-        uint256 totalSupply = ppUSDC.totalSupply();
-        uint256 currentTVL = getPoolValue();
-        
-        uint256 ppUSDCToMint;
-        
-        if (totalSupply == 0) {
-            // Normalize collateral to the LP token's decimals. With both
-            // USDC and ppUSDC at 6 decimals, 10,000 USDC mints 10,000 ppUSDC.
-            ppUSDCToMint = _initialLpShares(amount);
-        } else {
-            // Subsequent deposits: ppUSDC_to_mint = (deposit_amount * total_ppUSDC_supply) / current_TVL
-            require(currentTVL > 0, "Pool has no value");
-            ppUSDCToMint = (amount * totalSupply) / currentTVL;
-        }
+        (uint256 ppUSDCToMint, uint256 currentTVL) = _quoteLpDeposit(amount);
 
         require(ppUSDCToMint > 0, "Shares must be > 0");
 
@@ -650,15 +637,15 @@ contract PerpDex {
         return ((pairProfitBudget * ONE) / info.maxTP) / 2;
     }
 
-    function _releasePairExposure(Position storage pos) internal {
+    function _releasePairExposure(Position storage pos, bool coinM) internal {
         PairFunding storage pf = pairFunding[pos.pairs];
         OpenMargins storage margins = pairOpenMargins[pos.pairs];
         if (pos.isLong) {
             pf.oiLong -= pos.size;
-            margins.longMargin -= pos.margin;
+            if (!coinM) margins.longMargin -= pos.margin;
         } else {
             pf.oiShort -= pos.size;
-            margins.shortMargin -= pos.margin;
+            if (!coinM) margins.shortMargin -= pos.margin;
         }
     }
 
@@ -695,24 +682,6 @@ contract PerpDex {
         );
     }
 
-    function _reserveWorstCaseProfit(
-        bytes32 positionId,
-        uint256 margin,
-        uint256 maxTP
-    ) internal {
-        uint256 exposure = (margin * maxTP) / ONE;
-        positionWorstCaseProfit[positionId] = exposure;
-        totalWorstCaseProfit += exposure;
-    }
-
-    function _releaseWorstCaseProfit(bytes32 positionId) internal {
-        uint256 exposure = positionWorstCaseProfit[positionId];
-        if (exposure > 0) {
-            totalWorstCaseProfit -= exposure;
-            delete positionWorstCaseProfit[positionId];
-        }
-    }
-
     // ------------------------------------------------------------------
     // FUNDING (DISABLED - SET TO 0)
     // ------------------------------------------------------------------
@@ -732,12 +701,7 @@ contract PerpDex {
     function _accrueFunding(string memory pairs) internal {
         PairFunding storage pf = pairFunding[pairs];
         
-        // Update timestamp but don't calculate funding since it's disabled
-        if (pf.lastUpdate == 0) {
-            pf.lastUpdate = block.timestamp;
-        } else {
-            pf.lastUpdate = block.timestamp;
-        }
+        pf.lastUpdate = block.timestamp;
         
         // Funding growth remains 0 since FUNDING_MAX_PER_SEC = 0
         // pf.growth stays unchanged (always 0 for new pairs)
@@ -751,10 +715,17 @@ contract PerpDex {
         bytes[] calldata priceUpdateData,
         bytes32 priceId
     ) internal returns (PythStructs.Price memory) {
+        _updatePythFeeds(priceUpdateData);
+        return _getPythPrice(priceId);
+    }
+
+    function _updatePythFeeds(bytes[] calldata priceUpdateData) internal {
         uint256 fee = pyth.getUpdateFee(priceUpdateData);
         require(msg.value >= fee);
         pyth.updatePriceFeeds{value: fee}(priceUpdateData);
+    }
 
+    function _getPythPrice(bytes32 priceId) internal view returns (PythStructs.Price memory) {
         PythStructs.Price memory p = pyth.getPrice(priceId);
         require(p.price > 0);
         return p;
@@ -818,109 +789,137 @@ contract PerpDex {
         uint256 takeProfit,
         uint256 stopLoss
     ) external payable whenTradingActive {
+        CoinMarginVault.Order memory order = CoinMarginVault.Order(
+            address(0), margin, 0, leverage, isLong, takeProfit, stopLoss
+        );
+        _openPosition(pairs, order, priceUpdateData);
+    }
+
+    /// @notice Open with deposited Coin-M collateral using oracle data for the market and collateral.
+    function openPositionWithCollateral(string calldata pairs, CoinMarginVault.Order calldata order, bytes[] calldata priceUpdateData)
+        external
+        payable
+        whenTradingActive
+    {
+        if (order.token == address(0)) revert CoinMarginVault.InvalidCollateral();
+        _openPosition(pairs, order, priceUpdateData);
+    }
+
+    function _validatePositionSize(string calldata pairs, PairInfo storage info, uint256 margin, uint256 leverage)
+        internal
+        view
+        returns (uint256 size)
+    {
         require(margin > 0 && leverage > 0);
-        PairInfo storage info = _pairInfo[pairs];
         require(info.active);
         require(!pairPaused[pairs], "Pair paused");
-
-        // Validate leverage limits for this pair
         require(leverage >= info.minLeverage, "Leverage below pair minimum");
         require(leverage <= info.maxLeverage, "Leverage exceeds pair maximum");
+        size = margin * leverage;
+        require(size <= info.maxPositionSize, "Position size exceeds pair limit");
+    }
 
-        // Calculate position size
-        uint256 netSize = margin * leverage;
-        
-        // Validate position size limit
-        require(netSize <= info.maxPositionSize, "Position size exceeds pair limit");
-
-        // Allocate LP profit capacity by pair weight, split 50/50 by direction.
-        // Liquidity checks count open margin; OI is tracked separately as notional.
+    function _validateUsdcLiquidity(string calldata pairs, PairInfo storage info, bool isLong, uint256 margin)
+        internal
+        view
+    {
         uint256 poolValue = getPoolValue();
         require(poolValue > 0, "Pool is empty");
         require(totalLiquidityRatio > 0, "No pairs configured");
         _validateWorstCaseProfit(margin, info.maxTP);
-        
+
         OpenMargins storage margins = pairOpenMargins[pairs];
-        
-        uint256 maxMarginPerSide = _getMaxOpenMarginPerSide(info, poolValue);
-        
+        uint256 limit = _getMaxOpenMarginPerSide(info, poolValue);
         if (isLong) {
-            require(margins.longMargin + margin <= maxMarginPerSide, "Insufficient long liquidity");
+            require(margins.longMargin + margin <= limit, "Insufficient long liquidity");
         } else {
-            require(margins.shortMargin + margin <= maxMarginPerSide, "Insufficient short liquidity");
+            require(margins.shortMargin + margin <= limit, "Insufficient short liquidity");
         }
+    }
 
-        PythStructs.Price memory token = _updateAndGetPythPrice(
-            priceUpdateData,
-            info.pythTokenId
-        );
-        uint256 oraclePrice = toUint(token.price);
-
-        uint256 effectiveTakeProfit = takeProfit;
-        if (effectiveTakeProfit == 0) {
-            effectiveTakeProfit = _calculateMaxTakeProfitPrice(
-                oraclePrice,
-                leverage,
-                isLong,
-                info.maxTP
-            );
+    function _trackUser(address user) internal {
+        if (!knownUser[user]) {
+            knownUser[user] = true;
+            allUsers.push(user);
         }
+    }
 
-        // Validate Take Profit and Stop Loss levels before opening position
-        if (isLong) {
-            // Long position: TP must be ABOVE entry price (profit when price goes up)
-            require(effectiveTakeProfit > oraclePrice, "Long TP must be above entry price");
-        } else {
-            // Short position: TP must be BELOW entry price (profit when price goes down)
-            require(effectiveTakeProfit < oraclePrice, "Short TP must be below entry price");
-        }
-        _validateTakeProfitCap(
-            info,
-            isLong,
-            margin,
-            netSize,
-            oraclePrice,
-            effectiveTakeProfit
-        );
+    function _nextPositionId() internal view returns (bytes32) {
+        return keccak256(abi.encodePacked(msg.sender, block.timestamp, block.number, positions[msg.sender].length));
+    }
 
-        if (stopLoss > 0) {
-            if (isLong) {
-                // Long position: SL must be BELOW entry price (loss when price goes down)
-                require(stopLoss < oraclePrice, "Long SL must be below entry price");
-            } else {
-                // Short position: SL must be ABOVE entry price (loss when price goes up)
-                require(stopLoss > oraclePrice, "Short SL must be above entry price");
+    function _openPosition(string calldata pairs, CoinMarginVault.Order memory order, bytes[] calldata priceUpdateData) internal {
+        PairInfo storage info = _pairInfo[pairs];
+        bool coinM = order.token != address(0);
+        uint256 margin = order.amount;
+        uint256 price;
+        bytes32 id;
+        if (coinM) {
+            (bytes32 collateralFeed,, bool enabled) = coinMarginVault.collateral(order.token);
+            if (!enabled) revert CoinMarginVault.InvalidCollateral();
+            _updatePythFeeds(priceUpdateData);
+            PythStructs.Price memory quote = pyth.getPriceNoOlderThan(collateralFeed, 60);
+            if (quote.price <= 0 || quote.publishTime == 0 || quote.publishTime > block.timestamp) {
+                revert CoinMarginVault.InvalidCollateral();
             }
+            id = _nextPositionId();
+            margin = coinMarginVault.lockCollateral(id, msg.sender, order, toUint(quote.price), quote.expo, info.maxTP);
+            _trackUser(msg.sender);
         }
 
-        // Additional validation: TP and SL cannot be the same
+        bool isLong = order.isLong;
+        uint256 leverage = order.leverage;
+        uint256 size = _validatePositionSize(pairs, info, margin, leverage);
+        if (!coinM) {
+            _validateUsdcLiquidity(pairs, info, isLong, margin);
+            _updatePythFeeds(priceUpdateData);
+        }
+        price = toUint(_getPythPrice(info.pythTokenId).price);
+
+        uint256 takeProfit = order.takeProfit;
+        uint256 stopLoss = order.stopLoss;
+        if (takeProfit == 0) {
+            takeProfit = _calculateMaxTakeProfitPrice(price, leverage, isLong, info.maxTP);
+        }
+        if (isLong) {
+            require(takeProfit > price, "Long TP must be above entry price");
+        } else {
+            require(takeProfit < price, "Short TP must be below entry price");
+        }
+        _validateTakeProfitCap(info, isLong, margin, size, price, takeProfit);
+
         if (stopLoss > 0) {
-            require(effectiveTakeProfit != stopLoss, "TP and SL cannot be the same price");
+            if (isLong) require(stopLoss < price, "Long SL must be below entry price");
+            else require(stopLoss > price, "Short SL must be above entry price");
+            require(takeProfit != stopLoss, "TP and SL cannot be the same price");
         }
 
-        require(usdc.transferFrom(msg.sender, address(this), margin));
+        uint256 exposure = (margin * info.maxTP) / ONE;
+        if (!coinM) {
+            require(usdc.transferFrom(msg.sender, address(this), margin));
+            id = _nextPositionId();
+            totalOpenMargin += margin;
+            totalWorstCaseProfit += exposure;
+            OpenMargins storage margins = pairOpenMargins[pairs];
+            if (isLong) margins.longMargin += margin;
+            else margins.shortMargin += margin;
+        }
+        positionWorstCaseProfit[id] = exposure;
+        _finalizeOpenPosition(id, pairs, isLong, margin, leverage, size, info.pythTokenId, 0, price, takeProfit, stopLoss);
+    }
 
-        // No opening fee - use full margin
-        uint256 netMargin = margin;
-        // netSize already calculated above
-
-        totalOpenMargin += netMargin;
-
-        _finalizeOpenPosition(
-            pairs,
-            isLong,
-            netMargin,
-            leverage,
-            netSize,
-            info.pythTokenId,
-            0, // No opening fees
-            oraclePrice,
-            effectiveTakeProfit,
-            stopLoss
-        );
+    function _validateStopLoss(bool isLong, uint256 price, uint256 takeProfit, uint256 stopLoss) internal pure {
+        if (stopLoss == 0) return;
+        if (isLong) {
+            require(stopLoss < price, "Long SL must be below current price");
+        } else {
+            require(stopLoss > price, "Short SL must be above current price");
+        }
+        require(takeProfit != stopLoss, "TP and SL cannot be the same price");
     }
 
     function _finalizeOpenPosition(
+        bytes32 id,
         string calldata pairs,
         bool isLong,
         uint256 netMargin,
@@ -941,10 +940,6 @@ contract PerpDex {
             netSize,
             netMargin,
             isLong
-        );
-
-        bytes32 id = keccak256(
-            abi.encodePacked(msg.sender, block.timestamp, block.number)
         );
 
         PairFunding storage pf = pairFunding[pairs];
@@ -970,16 +965,8 @@ contract PerpDex {
             )
         );
 
-        _reserveWorstCaseProfit(id, netMargin, _pairInfo[pairs].maxTP);
-
-        OpenMargins storage margins = pairOpenMargins[pairs];
-        if (isLong) {
-            pf.oiLong += netSize;
-            margins.longMargin += netMargin;
-        } else {
-            pf.oiShort += netSize;
-            margins.shortMargin += netMargin;
-        }
+        if (isLong) pf.oiLong += netSize;
+        else pf.oiShort += netSize;
 
         emit OpenPosition(
             id,
@@ -1013,293 +1000,97 @@ contract PerpDex {
         uint256 newSL,
         bytes[] calldata priceUpdateData
     ) external payable {
-        Position[] storage userPositions = positions[msg.sender];
+        Position storage pos = _findOpenPosition(msg.sender, positionId);
+        uint256 currentPrice = toUint(_updateAndGetPythPrice(priceUpdateData, pos.pythTokenId).price);
+        PairInfo storage info = _pairInfo[pos.pairs];
 
-        for (uint256 i = 0; i < userPositions.length; i++) {
-            Position storage pos = userPositions[i];
-
-            if (pos.id == positionId && !pos.isClosed) {
-                // Update the feed with frontend-supplied Pyth data, then use
-                // the resulting fresh price to validate the new TP/SL levels.
-                PythStructs.Price memory priceData = _updateAndGetPythPrice(
-                    priceUpdateData,
-                    pos.pythTokenId
-                );
-                require(priceData.price > 0, "Invalid oracle price");
-                uint256 currentPrice = toUint(priceData.price);
-
-                PairInfo storage info = _pairInfo[pos.pairs];
-                uint256 effectiveNewTP = newTP;
-                if (effectiveNewTP == 0) {
-                    effectiveNewTP = _calculateMaxTakeProfitPrice(
-                        pos.entryPrice,
-                        pos.leverage,
-                        pos.isLong,
-                        info.maxTP
-                    );
-                }
-
-                // Validate Take Profit (TP) - must be in profit direction
-                if (pos.isLong) {
-                    // Long position: TP must be ABOVE current price (profit when price goes up)
-                    require(effectiveNewTP > currentPrice, "Long TP must be above current price");
-                } else {
-                    // Short position: TP must be BELOW current price (profit when price goes down)
-                    require(effectiveNewTP < currentPrice, "Short TP must be below current price");
-                }
-                _validateTakeProfitCap(
-                    info,
-                    pos.isLong,
-                    pos.margin,
-                    pos.size,
-                    pos.entryPrice,
-                    effectiveNewTP
-                );
-
-                // Validate Stop Loss (SL) - must be in loss direction
-                if (newSL > 0) {
-                    if (pos.isLong) {
-                        // Long position: SL must be BELOW current price (loss when price goes down)
-                        require(newSL < currentPrice, "Long SL must be below current price");
-                    } else {
-                        // Short position: SL must be ABOVE current price (loss when price goes up)
-                        require(newSL > currentPrice, "Short SL must be above current price");
-                    }
-                }
-
-                // Additional validation: TP and SL cannot be the same
-                if (newSL > 0) {
-                    require(effectiveNewTP != newSL, "TP and SL cannot be the same price");
-                }
-
-                // Update the TP/SL values
-                pos.takeProfit = effectiveNewTP;
-                pos.stopLoss = newSL;
-
-                emit TPSLModified(positionId, msg.sender, effectiveNewTP, newSL);
-                emit TPSLValidated(positionId, msg.sender, currentPrice, effectiveNewTP, newSL, pos.isLong, "modify");
-                return;
-            }
+        if (newTP == 0) {
+            newTP = _calculateMaxTakeProfitPrice(pos.entryPrice, pos.leverage, pos.isLong, info.maxTP);
         }
+        if (pos.isLong) {
+            require(newTP > currentPrice, "Long TP must be above current price");
+        } else {
+            require(newTP < currentPrice, "Short TP must be below current price");
+        }
+        _validateTakeProfitCap(info, pos.isLong, pos.margin, pos.size, pos.entryPrice, newTP);
+        _validateStopLoss(pos.isLong, currentPrice, newTP, newSL);
 
-        revert("Position not found");
+        pos.takeProfit = newTP;
+        pos.stopLoss = newSL;
+        emit TPSLModified(positionId, msg.sender, newTP, newSL);
+        emit TPSLValidated(positionId, msg.sender, currentPrice, newTP, newSL, pos.isLong, "modify");
     }
-
-    // ------------------------------------------------------------------
-    // CLOSE POSITION (manual close)
-    // ------------------------------------------------------------------
 
     function closePosition(
         bytes32 positionId,
         bytes[] calldata priceUpdateData
     ) external payable {
-        Position[] storage userPositions = positions[msg.sender];
-
-        for (uint256 i = 0; i < userPositions.length; i++) {
-            Position storage pos = userPositions[i];
-
-            if (!pos.isClosed && pos.id == positionId) {
-                require(!pairPaused[pos.pairs], "Pair paused");
-                PythStructs.Price memory token = _updateAndGetPythPrice(
-                    priceUpdateData,
-                    pos.pythTokenId
-                );
-                uint256 currentPrice = toUint(token.price);
-
-                _closePosition(msg.sender, pos, currentPrice, "close");
-                return;
-            }
-        }
-        revert("Position not found");
+        Position storage pos = _findOpenPosition(msg.sender, positionId);
+        require(!pairPaused[pos.pairs], "Pair paused");
+        uint256 price = toUint(_updateAndGetPythPrice(priceUpdateData, pos.pythTokenId).price);
+        _closePosition(msg.sender, pos, price, "close");
     }
-
-    // ------------------------------------------------------------------
-    // TP/SL BOT
-    // ------------------------------------------------------------------
 
     function triggerTpSl(
         address user,
         bytes32 positionId,
         bytes[] calldata priceUpdateData
     ) external payable {
-        Position[] storage userPositions = positions[user];
+        Position storage pos = _findOpenPosition(user, positionId);
+        require(!pairPaused[pos.pairs], "Pair paused");
+        uint256 price = toUint(_updateAndGetPythPrice(priceUpdateData, pos.pythTokenId).price);
+        require(_positionEquity(pos, price) > 0, "Position is liquidatable, use liquidate() function");
 
-        for (uint256 i = 0; i < userPositions.length; i++) {
-            Position storage pos = userPositions[i];
-
-            if (!pos.isClosed && pos.id == positionId) {
-                require(!pairPaused[pos.pairs], "Pair paused");
-                PythStructs.Price memory token = _updateAndGetPythPrice(
-                    priceUpdateData,
-                    pos.pythTokenId
-                );
-                uint256 currentPrice = toUint(token.price);
-
-                // SAFETY CHECK: Ensure position is not liquidatable before processing TP/SL
-                // Calculate current equity to prevent liquidation through TP/SL
-                int256 pnl = pos.isLong
-                    ? (int256(pos.size) * (int256(currentPrice) - int256(pos.entryPrice))) / int256(pos.entryPrice)
-                    : (int256(pos.size) * (int256(pos.entryPrice) - int256(currentPrice))) / int256(pos.entryPrice);
-
-                PairFunding storage pf = pairFunding[pos.pairs];
-                int256 fundingPayment = (int256(pos.size) * (pf.growth - pos.fundingEntry)) / int256(ONE);
-                int256 equity = int256(pos.margin) + pnl - fundingPayment;
-
-                // If position is liquidatable (equity <= 0), reject TP/SL trigger
-                require(equity > 0, "Position is liquidatable, use liquidate() function");
-
-                bool hitTP = false;
-                bool hitSL = false;
-                string memory status = "";
-                uint256 closePrice = currentPrice; // Default to current price
-
-                // Check Take Profit conditions
-                if (pos.takeProfit > 0) {
-                    if (pos.isLong && currentPrice >= pos.takeProfit) {
-                        hitTP = true;
-                        status = "tp";
-                        closePrice = pos.takeProfit; // Use exact TP price
-                    }
-                    if (!pos.isLong && currentPrice <= pos.takeProfit) {
-                        hitTP = true;
-                        status = "tp";
-                        closePrice = pos.takeProfit; // Use exact TP price
-                    }
-                }
-
-                // Check Stop Loss conditions
-                if (pos.stopLoss > 0) {
-                    if (pos.isLong && currentPrice <= pos.stopLoss) {
-                        hitSL = true;
-                        status = "sl";
-                        closePrice = pos.stopLoss; // Use exact SL price
-                    }
-                    if (!pos.isLong && currentPrice >= pos.stopLoss) {
-                        hitSL = true;
-                        status = "sl";
-                        closePrice = pos.stopLoss; // Use exact SL price
-                    }
-                }
-
-                require(hitTP || hitSL, "No TP/SL triggered");
-
-                // ADDITIONAL SAFETY: Double-check equity at close price won't cause liquidation
-                int256 closePnl = pos.isLong
-                    ? (int256(pos.size) * (int256(closePrice) - int256(pos.entryPrice))) / int256(pos.entryPrice)
-                    : (int256(pos.size) * (int256(pos.entryPrice) - int256(closePrice))) / int256(pos.entryPrice);
-                
-                int256 closeEquity = int256(pos.margin) + closePnl - fundingPayment;
-                require(closeEquity > 0, "TP/SL would result in liquidation, use liquidate() function");
-
-                // Close at exact TP/SL price, not current market price
-                _closePosition(user, pos, closePrice, status);
-                return;
-            }
+        uint256 closePrice;
+        string memory status;
+        if (_stopLossHit(pos, price)) {
+            closePrice = pos.stopLoss;
+            status = "sl";
+        } else {
+            closePrice = pos.takeProfit;
+            require(closePrice > 0 && (pos.isLong ? price >= closePrice : price <= closePrice), "No TP/SL triggered");
+            status = "tp";
         }
-
-        revert("Position not found");
+        require(_positionEquity(pos, closePrice) > 0, "TP/SL would result in liquidation, use liquidate() function");
+        _closePosition(user, pos, closePrice, status);
     }
-
-    // ------------------------------------------------------------------
-    // LIQUIDATION
-    // ------------------------------------------------------------------
 
     function liquidate(
         address user,
         bytes32 positionId,
         bytes[] calldata priceUpdateData
     ) external payable {
-        Position[] storage userPositions = positions[user];
+        Position storage pos = _findOpenPosition(user, positionId);
+        uint256 price = toUint(_updateAndGetPythPrice(priceUpdateData, pos.pythTokenId).price);
 
-        for (uint256 i = 0; i < userPositions.length; i++) {
-            Position storage pos = userPositions[i];
-
-            if (!pos.isClosed && pos.id == positionId) {
-                PythStructs.Price memory token = _updateAndGetPythPrice(
-                    priceUpdateData,
-                    pos.pythTokenId
+        if (_stopLossHit(pos, price)) {
+            int256 slEquity = _positionEquity(pos, pos.stopLoss);
+            if (slEquity > 0) {
+                emit SLExecutedByLiquidationBot(
+                    pos.id,
+                    user,
+                    msg.sender,
+                    pos.stopLoss,
+                    uint256(slEquity > int256(pos.margin) ? slEquity : int256(pos.margin)),
+                    "TP/SL bot out of gas, liquidation bot executed SL"
                 );
-                uint256 price = toUint(token.price);
-
-                // PROTECTION: Check if Stop Loss should be triggered instead of liquidation
-                if (pos.stopLoss > 0) {
-                    bool shouldTriggerSL = false;
-                    
-                    if (pos.isLong && price <= pos.stopLoss) {
-                        shouldTriggerSL = true;
-                    }
-                    if (!pos.isLong && price >= pos.stopLoss) {
-                        shouldTriggerSL = true;
-                    }
-                    
-                    // If SL should be triggered, execute SL instead of liquidation
-                    if (shouldTriggerSL) {
-                        // Calculate equity at SL price to ensure it's better than liquidation
-                        int256 slPnl = pos.isLong
-                            ? (int256(pos.size) * (int256(pos.stopLoss) - int256(pos.entryPrice))) / int256(pos.entryPrice)
-                            : (int256(pos.size) * (int256(pos.entryPrice) - int256(pos.stopLoss))) / int256(pos.entryPrice);
-                        
-                        PairFunding storage pfSL = pairFunding[pos.pairs];
-                        int256 fundingPaymentSL = (int256(pos.size) * (pfSL.growth - pos.fundingEntry)) / int256(ONE);
-                        int256 slEquity = int256(pos.margin) + slPnl - fundingPaymentSL;
-                        
-                        // If SL gives better outcome than liquidation (equity > 0), execute SL
-                        if (slEquity > 0) {
-                            emit SLExecutedByLiquidationBot(
-                                pos.id,
-                                user,
-                                msg.sender,
-                                pos.stopLoss,
-                                uint256(slEquity > int256(pos.margin) ? slEquity : int256(pos.margin)),
-                                "TP/SL bot out of gas, liquidation bot executed SL"
-                            );
-                            _closePosition(user, pos, pos.stopLoss, "sl");
-                            return;
-                        }
-                        // If SL would also result in liquidation, continue with normal liquidation
-                    }
-                }
-
-                // Normal liquidation logic
-                require(!pairPaused[pos.pairs], "Pair paused");
-                int256 pnl = pos.isLong
-                    ? (int256(pos.size) * (int256(price) - int256(pos.entryPrice))) / int256(pos.entryPrice)
-                    : (int256(pos.size) * (int256(pos.entryPrice) - int256(price))) / int256(pos.entryPrice);
-
-                PairFunding storage pf = pairFunding[pos.pairs];
-                int256 fundingPayment = (int256(pos.size) * (pf.growth - pos.fundingEntry)) / int256(ONE);
-                int256 equity = int256(pos.margin) + pnl - fundingPayment;
-
-                // Liquidation: max loss is 100% of margin (equity <= 0)
-                require(equity <= 0, "Not liquidatable");
-
-                _releasePairExposure(pos);
-
-                if (totalOpenMargin >= pos.margin)
-                    totalOpenMargin -= pos.margin;
-                else totalOpenMargin = 0;
-
-                // Track vault PnL - vault gains the full margin on liquidation
-                int256 vaultPnL = int256(pos.margin); // Vault gains 100% of margin
-                vaultTotalPnL += vaultPnL;
-                vaultTotalProfit += pos.margin;
-
-                pos.isClosed = true;
-                pos.closePrice = price;
-                pos.payout = 0; // User gets nothing on liquidation
-
-                _releaseWorstCaseProfit(pos.id);
-                _pauseIfDrawdownExceeded(getPoolValue());
-
-                emit ClosePosition(pos.id, user, price, 0, 0, "liquidate");
+                _closePosition(user, pos, pos.stopLoss, "sl");
                 return;
             }
         }
 
-        revert("Position not found");
+        require(!pairPaused[pos.pairs], "Pair paused");
+        require(_positionEquity(pos, price) <= 0, "Not liquidatable");
+        _settlePosition(user, pos, price, 0, 0, 0, "liquidate");
+    }
+
+    function _stopLossHit(Position storage pos, uint256 price) internal view returns (bool) {
+        uint256 stopLoss = pos.stopLoss;
+        return stopLoss > 0 && (pos.isLong ? price <= stopLoss : price >= stopLoss);
     }
 
     // ------------------------------------------------------------------
+
     // INTERNAL CLOSE LOGIC
     // ------------------------------------------------------------------
 
@@ -1312,17 +1103,8 @@ contract PerpDex {
         require(!pairPaused[pos.pairs], "Pair paused");
         _accrueFunding(pos.pairs);
 
-        int256 pnl = pos.isLong
-            ? (int256(pos.size) * (int256(price) - int256(pos.entryPrice))) /
-                int256(pos.entryPrice)
-            : (int256(pos.size) * (int256(pos.entryPrice) - int256(price))) /
-                int256(pos.entryPrice);
+        int256 cappedPnl = _positionPnl(pos, price);
 
-        PairFunding storage pf = pairFunding[pos.pairs];
-        int256 fundingPayment = (int256(pos.size) *
-            (pf.growth - pos.fundingEntry)) / int256(ONE);
-
-        int256 cappedPnl = pnl;
         if (cappedPnl > 0) {
             // Use the liability reserved at open, not the mutable pair
             // configuration, so later maxTP changes cannot increase LP risk.
@@ -1330,7 +1112,7 @@ contract PerpDex {
             if (cappedPnl > maxPnl) cappedPnl = maxPnl;
         }
 
-        int256 rawPayout = int256(pos.margin) + cappedPnl - fundingPayment;
+        int256 rawPayout = int256(pos.margin) + cappedPnl;
         uint256 payout = rawPayout > 0 ? uint256(rawPayout) : 0;
 
         // Charge only realized profit: 1.5% to the platform, 2% retained by LPs.
@@ -1341,36 +1123,51 @@ contract PerpDex {
             closeFee = (profit * WINNING_FEE_BPS) / BPS;
             platformFee = (profit * PLATFORM_FEE_BPS) / BPS;
             payout -= closeFee;
-
-            // Rounding dust stays with LPs; only the platform share is reserved.
-            _collectFeeToSecondaryVault(platformFee, pos.id, user);
-            emit ProfitFeeSplit(pos.id, platformFee, closeFee - platformFee);
         }
 
-        // Net LP asset change includes retained LP fees and excludes platform fees.
-        int256 vaultPnL = int256(pos.margin) - int256(payout) - int256(platformFee);
-        vaultTotalPnL += vaultPnL;
-        if (vaultPnL > 0) vaultTotalProfit += uint256(vaultPnL);
-        else if (vaultPnL < 0) vaultTotalLoss += uint256(-vaultPnL);
+        _settlePosition(user, pos, price, payout, closeFee, platformFee, status);
+    }
 
-        _releasePairExposure(pos);
-
-        if (totalOpenMargin >= pos.margin) totalOpenMargin -= pos.margin;
-        else totalOpenMargin = 0;
-
-        if (payout > 0) require(usdc.transfer(user, payout));
-
+    function _settlePosition(
+        address user,
+        Position storage pos,
+        uint256 price,
+        uint256 payout,
+        uint256 closeFee,
+        uint256 platformFee,
+        string memory status
+    ) internal {
         pos.isClosed = true;
         pos.closePrice = price;
         pos.payout = payout;
 
-        _releaseWorstCaseProfit(pos.id);
-        _pauseIfDrawdownExceeded(getPoolValue());
+        uint256 exposure = positionWorstCaseProfit[pos.id];
+        delete positionWorstCaseProfit[pos.id];
+
+        bool coinM = coinMarginVault.settle(pos.id, user, pos.margin, payout, platformFee);
+        _releasePairExposure(pos, coinM);
+
+        if (!coinM) _collectFeeToSecondaryVault(platformFee, pos.id, user);
+        if (payout > pos.margin) emit ProfitFeeSplit(pos.id, platformFee, closeFee - platformFee);
+
+        if (!coinM) {
+            totalOpenMargin -= pos.margin;
+            totalWorstCaseProfit -= exposure;
+
+            int256 vaultPnL = int256(pos.margin) - int256(payout) - int256(platformFee);
+            vaultTotalPnL += vaultPnL;
+            if (vaultPnL > 0) vaultTotalProfit += uint256(vaultPnL);
+            else if (vaultPnL < 0) vaultTotalLoss += uint256(-vaultPnL);
+
+            if (payout > 0) require(usdc.transfer(user, payout));
+            _pauseIfDrawdownExceeded(getPoolValue());
+        }
 
         emit ClosePosition(pos.id, user, price, payout, closeFee, status);
     }
 
     // ------------------------------------------------------------------
+
     // ADMIN EMERGENCY CLOSE ALL
     // ------------------------------------------------------------------
 
@@ -1553,39 +1350,33 @@ contract PerpDex {
         return uint256(int256(x));
     }
 
-    // Helper function to check if a position is liquidatable
-    function isPositionLiquidatable(
-        Position storage pos,
-        uint256 currentPrice
-    ) internal view returns (bool, int256) {
-        int256 pnl = pos.isLong
-            ? (int256(pos.size) * (int256(currentPrice) - int256(pos.entryPrice))) / int256(pos.entryPrice)
-            : (int256(pos.size) * (int256(pos.entryPrice) - int256(currentPrice))) / int256(pos.entryPrice);
-
-        PairFunding storage pf = pairFunding[pos.pairs];
-        int256 fundingPayment = (int256(pos.size) * (pf.growth - pos.fundingEntry)) / int256(ONE);
-        int256 equity = int256(pos.margin) + pnl - fundingPayment;
-
-        return (equity <= 0, equity);
+    function _findOpenPosition(address user, bytes32 id) internal view returns (Position storage pos) {
+        Position[] storage userPositions = positions[user];
+        for (uint256 i = 0; i < userPositions.length; i++) {
+            pos = userPositions[i];
+            if (pos.id == id && !pos.isClosed) return pos;
+        }
+        revert("Position not found");
     }
 
-    // Public function to check position health (for frontend/bots)
-    function getPositionEquity(
-        address user,
-        bytes32 positionId,
-        uint256 currentPrice
-    ) external view returns (int256 equity, bool isLiquidatable) {
-        Position[] storage userPositions = positions[user];
-        
-        for (uint256 i = 0; i < userPositions.length; i++) {
-            Position storage pos = userPositions[i];
-            if (pos.id == positionId && !pos.isClosed) {
-                (isLiquidatable, equity) = isPositionLiquidatable(pos, currentPrice);
-                return (equity, isLiquidatable);
-            }
-        }
-        
-        revert("Position not found");
+    function _positionPnl(Position storage pos, uint256 price) internal view returns (int256) {
+        int256 change = int256(price) - int256(pos.entryPrice);
+        if (!pos.isLong) change = -change;
+        return (int256(pos.size) * change) / int256(pos.entryPrice);
+    }
+
+    function _positionEquity(Position storage pos, uint256 price) internal view returns (int256) {
+        return int256(pos.margin) + _positionPnl(pos, price);
+    }
+
+    // Position equity is denominated in six-decimal USD units.
+    function getPositionEquity(address user, bytes32 positionId, uint256 currentPrice)
+        external
+        view
+        returns (int256 equity, bool isLiquidatable)
+    {
+        equity = _positionEquity(_findOpenPosition(user, positionId), currentPrice);
+        isLiquidatable = equity <= 0;
     }
 
     function getppUSDCAddress() external view returns (address) {

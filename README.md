@@ -21,8 +21,9 @@ markets, and [EIP-7702 trading accounts](docs/eip7702.md).
 
 ## Perpetual trading
 
-`PerpDexAtlas` lets users open long or short positions using USDC margin. The
-vault pays trader profits from its liquidity pool and retains trader losses.
+`PerpDex` (Pyth) and `PerpDexAtlas` let users open long or short positions
+with USDC or approved Coin-M collateral. The USDC vault pays trader profits
+from its liquidity pool and retains trader losses.
 
 - Leverage, position limits, liquidity allocation, and maximum take-profit are
   configured per pair.
@@ -41,6 +42,53 @@ vault pays trader profits from its liquidity pool and retains trader losses.
 The owner manages pairs, risk parameters, pauses, and the Atlas signer.
 Perpetual trading and keeper actions do not require prediction-worker
 permissions. See the [perpetual deployment and API guide](docs/perpdex-atlas.md).
+
+### Coin-M collateral
+
+Each new DEX deployment creates a `CoinMarginVault`, available at
+`coinMarginVault()`. Coin-M positions use one approved ERC-20 as both margin and
+settlement. Pair size and leverage are checked against the six-decimal USD
+value at entry. Payouts and fees convert back using that entry ratio, so the
+USD value of the tokens received can change with the collateral price.
+
+1. Set the target DEX addresses and the token addresses and feed IDs in
+   `.env`. The seeder supports WBTC, WETH, AAPLX, NVDAX and TSLAX as optional
+   entries. Use the USD feed for the actual collateral token, including any
+   token-to-underlying conversion. Pyth feed IDs are `bytes32` and Atlas feed
+   IDs are `bytes4`. Set `COIN_M_<SYMBOL>_ENABLED=false` to seed an asset
+   with deposits and new positions disabled.
+2. Simulate with `bash script/deploy/seed-coin-margin.sh .env both`. Use
+   `perp` or `atlas` to target one DEX. Add `--broadcast` as the last
+   argument to register the assets using the DEX owner's key.
+   For Atlas only, run `bash script/deploy/seed-atlas-coin-margin.sh .env`.
+   This uses `PERPDEX_ATLAS_ADDRESS` and each configured token's Atlas feed ID.
+3. For each enabled token, the DEX owner approves the Coin-M vault and calls
+   `fundLiquidity(token, amount)` to fund potential trader profits. The
+   vault reserves each position's maximum token profit at opening. The owner
+   can withdraw available liquidity and platform fees separately.
+4. Traders approve the Coin-M vault and call `depositCollateral(token, amount)`.
+   They then call `openPositionWithCollateral(pair, order, ...)` on the DEX.
+   The order contains `token`, `amount`, `minUsdMargin`, `leverage`, `isLong`,
+   `takeProfit` and `stopLoss`. Amounts use token base units.
+   `minUsdMargin` uses six-decimal USD units and sets the minimum acceptable
+   margin value.
+5. Supply the market and collateral feeds in the same opening transaction.
+   For Pyth, send one `priceUpdateData` array and its update fee. The collateral
+   price can be at most 60 seconds old. For Atlas, append a signed payload with
+   both feed IDs within the configured freshness window.
+6. Use the existing close, TP/SL and liquidation calls with the traded
+   market's oracle feed. `ClosePosition` and the DEX position getter report
+   six-decimal USD amounts. `CollateralSettled` and the Coin-M vault's
+   `positions` getter report token amounts. Traders can redeem settled
+   balances with `withdrawCollateral(token, amount)`.
+
+Use fixed-balance tokens that transfer the exact requested amount and permit
+the vault and participants to send and receive the token. Coin-M liquidity
+and fees stay in the collateral token. The DEX's LP shares, available pair
+liquidity and drawdown metrics measure the USDC pool, while open interest
+includes both position types. Disabling a collateral token blocks deposits
+and new positions. Existing positions can settle and traders can withdraw.
+Existing DEX addresses require a fresh deployment to use Coin-M.
 
 ## Prediction rounds
 
@@ -148,7 +196,8 @@ Create a local `.env` using [.env.example](.env.example) and configure:
 PRIVATE_KEY=0xYOUR_DEPLOYER_PRIVATE_KEY
 RPC_URL=https://your-rpc-url
 CHAIN_ID=YOUR_CHAIN_ID
-USDC_ADDRESS=0xYOUR_SIX_DECIMAL_USDC_ADDRESS
+DEPLOY_MOCK_USDC=true
+USDC_ADDRESS=                  # Set for single-vault deployments or when DEPLOY_MOCK_USDC=false
 ATLAS_SIGNER=0xYOUR_TRUSTED_ATLAS_SIGNER
 ATLAS_MAX_PRICE_AGE=5
 PREDICTION_FEE_BPS=300
@@ -169,7 +218,9 @@ export FOUNDRY_PROFILE=default
 
 ### Optional: fresh test USDC
 
-Atlas runners use the configured `USDC_ADDRESS`. To create a fresh test token:
+The combined Atlas deployment creates a six-decimal `MockUSDC` by default.
+Set `DEPLOY_MOCK_USDC=false` and provide `USDC_ADDRESS` to reuse an existing token.
+For a single-vault deployment, supply an existing token address or create one first:
 
 ```bash
 forge create src/MockUSDC.sol:MockUSDC \
@@ -178,7 +229,7 @@ forge create src/MockUSDC.sol:MockUSDC \
 
 Save the confirmed token address as `USDC_ADDRESS` in `.env` and reload the
 environment before direct deployment commands. `MockUSDC` has owner minting and
-a public faucet. Atlas runners do not deploy it from `DEPLOY_MOCK_USDC`.
+a public faucet.
 
 ## Deploy
 
@@ -223,6 +274,7 @@ Save addresses from confirmed receipts:
 
 | Environment variable | Address |
 | --- | --- |
+| `USDC_ADDRESS` | Shared collateral (the new MockUSDC when deployed) |
 | `PERPDEX_ATLAS_ADDRESS` | Perpetual vault |
 | `ATLAS_PPUSDC_ADDRESS` | Its fresh `ppUSDC` token |
 | `PREDICTION_MARKET_AMM_ATLAS_ADDRESS` | Prediction vault |
@@ -230,8 +282,12 @@ Save addresses from confirmed receipts:
 
 Combined deployments also require `OPTION_AMM_ATLAS_ADDRESS` and
 `ATLAS_OPUSDC_ADDRESS`. After recording all six vault/token addresses and
-`USDC_ADDRESS`, run `bash script/deploy/verify-atlas.sh .env` to verify the full
-Atlas deployment. The verifier requires all three vaults.
+`USDC_ADDRESS`, run `bash script/deploy/verify-atlas.sh .env` to verify the
+three vaults and their LP tokens.
+
+To verify MockUSDC on its own, set `USDC_ADDRESS` to the token address from the
+confirmed deployment receipt and run `bash script/deploy/verify-mock-usdc.sh .env`.
+On Base, the script uses `RPC_URL`, `CHAIN_ID=8453`, and `ETHERSCAN_API_KEY`.
 
 ## Register markets and fund liquidity
 

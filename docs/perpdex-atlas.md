@@ -72,8 +72,9 @@ dex.addPair("BTC_USD", atlasBtcFeedId, 20, 50_000e6, 2, 100, 5e18);
 
 Obtain the feed IDs and service credentials from Atlas onboarding. Pyth's bytes32
 IDs and the repository's Pyth pair seeder cannot be used here. Zero feed IDs are
-rejected. Once pairs are configured, approve and deposit USDC through `depositLP`
-before opening positions.
+rejected. For USDC positions, fund the pool through `depositLP` after
+configuring pairs. For ERC-20 collateral, follow the
+[Coin-M setup and order flow](../README.md#coin-m-collateral).
 
 ## Transaction API
 

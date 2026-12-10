@@ -13,8 +13,10 @@ and payouts remain attached to the user's existing EOA. See
 
 ## Markets with AtlasOracle
 
-Deploy only the three Atlas vaults and their fresh LP tokens using an existing
-six-decimal `USDC_ADDRESS`. Configure `PRIVATE_KEY`, `RPC_URL`, `CHAIN_ID`, and
+The combined runner deploys a fresh six-decimal MockUSDC for all three Atlas
+vaults, each with its own LP token. To reuse existing collateral, set
+`DEPLOY_MOCK_USDC=false` and provide `USDC_ADDRESS`.
+Configure `PRIVATE_KEY`, `RPC_URL`, `CHAIN_ID`, and
 `ATLAS_SIGNER` in `.env`, then run from Git Bash, macOS, or Linux:
 
 ```bash
@@ -48,8 +50,9 @@ runner checks the RPC chain ID and supports `--broadcast --start-fresh` to
 archive an unfinished broadcast and deploy new contracts. Previously deployed
 contracts remain on-chain. Save confirmed addresses from
 `broadcast/DeployAtlas.s.sol/<CHAIN_ID>/run-latest.json` into the six Atlas
-address variables in `.env`; obtain prediction's LP address with `shareToken()`
-on the confirmed vault. The runner does not modify `.env`.
+address variables in `.env`. Save the new MockUSDC address as `USDC_ADDRESS` if
+deployed. Obtain prediction's LP address with `shareToken()` on the confirmed
+vault. The runner does not modify `.env`.
 
 After saving the six Atlas addresses and `USDC_ADDRESS` in `.env`, verify only
 the Atlas vaults and their LP tokens:

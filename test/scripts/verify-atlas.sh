@@ -93,6 +93,26 @@ assert_call_count() {
     [[ "$count" == "$1" ]] || { echo "Expected $1 verification calls, got $count" >&2; exit 1; }
 }
 
+# A standalone MockUSDC verification needs no vault addresses or signing key.
+printf '%s\r\n' 'RPC_URL=http://localhost:8545' 'CHAIN_ID=8453' \
+    "USDC_ADDRESS=$MOCK_USDC" 'ETHERSCAN_API_KEY=test-key' > "$TEST_DIR/test.env"
+verify_mock_usdc() {
+    : > "$MOCK_LOG_DIR/calls"
+    bash script/deploy/verify-mock-usdc.sh "$TEST_DIR/test.env" > "$TEST_DIR/output" 2>&1
+}
+verify_mock_usdc
+assert_call_count 1
+assert_contains "$MOCK_LOG_DIR/MockUSDC.args" "$MOCK_USDC src/MockUSDC.sol:MockUSDC"
+assert_contains "$MOCK_LOG_DIR/MockUSDC.args" '--verifier-url https://api.etherscan.io/v2/api?chainid=8453'
+[[ "$(<"$MOCK_LOG_DIR/MockUSDC.args")" != *'--constructor-args'* ]]
+if MOCK_CODE=0x verify_mock_usdc; then exit 1; fi
+assert_call_count 0
+assert_contains "$TEST_DIR/output" 'no contract code at USDC_ADDRESS'
+if MOCK_CHAIN_ID=1 verify_mock_usdc; then exit 1; fi
+assert_call_count 0
+if MOCK_FAIL_CONTRACT=src/MockUSDC.sol:MockUSDC verify_mock_usdc; then exit 1; fi
+assert_call_count 1
+
 write_env
 run_script
 assert_call_count 6

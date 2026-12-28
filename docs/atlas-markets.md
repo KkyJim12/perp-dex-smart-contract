@@ -12,32 +12,32 @@ keeps its probability model, immutable fee, buy-only fixed winning payouts,
 Up-on-equality rule, mutually exclusive payout reserve, and atomic settlement.
 Both retain the original trading cutoffs, participant limits, and LP protection.
 
-Initial Atlas mappings use the user's 15 private price feeds from the supplied
-My Feeds screenshot: eight crypto markets and seven stocks. Perpetuals use
-`TICKER_USD` names and prediction uses `TICKER`. Missing or blank
-`ATLAS_*_FEED_ID` overrides use these defaults.
+The defaults use [public Atlas feeds](https://atlasoracle.io/feeds) for eight crypto
+markets and seven BNB Chain stock tokens. Perpetuals use `TICKER_USD` names
+and prediction uses `TICKER`. Missing or blank `ATLAS_*_FEED_ID` overrides
+use the IDs below. BTC now uses a USD quote.
 
-BTC feed #1190 is labeled **BTC/USDT** in Atlas. The application retains its
-`BTC_USD` market name and uses the signed price directly, with no USDT/USD conversion.
-The private stock feeds use the user's configured sources.
+The stock feeds price BNB Chain tokens. Prices can differ from the underlying
+shares and from the ON tokens accepted as collateral. Each Coin-M token
+uses the same feed as its corresponding market.
 
-| Market | Private Atlas feed | Decimal ID | bytes4 ID |
+| Market | Public Atlas feed | Decimal ID | bytes4 ID |
 | --- | --- | --- | --- |
-| BTC | BTC/USDT | 1190 | `0x000004a6` |
-| ETH | ETH/USD | 1191 | `0x000004a7` |
-| SOL | SOL/USD | 1193 | `0x000004a9` |
-| BNB | BNB/USD | 1194 | `0x000004aa` |
-| HYPE | HYPE/USD | 1195 | `0x000004ab` |
-| DOGE | DOGE/USD | 1196 | `0x000004ac` |
-| XRP | XRP/USD | 1197 | `0x000004ad` |
-| ZEC | ZEC/USD | 1198 | `0x000004ae` |
-| AAPL | AAPL/USD | 1199 | `0x000004af` |
-| MSFT | MSFT/USD | 1200 | `0x000004b0` |
-| AMZN | AMZN/USD | 1202 | `0x000004b2` |
-| GOOGL | GOOGL/USD | 1201 | `0x000004b1` |
-| META | META/USD | 1204 | `0x000004b4` |
-| NVDA | NVDA/USD | 1203 | `0x000004b3` |
-| TSLA | TSLA/USD | 1205 | `0x000004b5` |
+| BTC | [BTC/USD](https://atlasoracle.io/feeds/626) | 626 | `0x00000272` |
+| ETH | [ETH/USD](https://atlasoracle.io/feeds/632) | 632 | `0x00000278` |
+| SOL | [SOL/USD](https://atlasoracle.io/feeds/635) | 635 | `0x0000027b` |
+| BNB | [BNB/USD](https://atlasoracle.io/feeds/633) | 633 | `0x00000279` |
+| HYPE | [HYPE/USD](https://atlasoracle.io/feeds/629) | 629 | `0x00000275` |
+| DOGE | [DOGE/USD](https://atlasoracle.io/feeds/628) | 628 | `0x00000274` |
+| XRP | [XRP/USD](https://atlasoracle.io/feeds/634) | 634 | `0x0000027a` |
+| ZEC | [ZEC/USD](https://atlasoracle.io/feeds/642) | 642 | `0x00000282` |
+| AAPL | [AAPLB/USD](https://atlasoracle.io/feeds/979) | 979 | `0x000003d3` |
+| MSFT | [MSFTB/USD](https://atlasoracle.io/feeds/943) | 943 | `0x000003af` |
+| AMZN | [AMZNB/USD](https://atlasoracle.io/feeds/981) | 981 | `0x000003d5` |
+| GOOGL | [GOOGLB/USD](https://atlasoracle.io/feeds/952) | 952 | `0x000003b8` |
+| META | [METAB/USD](https://atlasoracle.io/feeds/944) | 944 | `0x000003b0` |
+| NVDA | [NVDAB/USD](https://atlasoracle.io/feeds/934) | 934 | `0x000003a6` |
+| TSLA | [TSLAB/USD](https://atlasoracle.io/feeds/933) | 933 | `0x000003a5` |
 
 Reference: [Atlas pull integration](https://docs.atlasoracle.io/developers/atlas-oracle/integrate-the-pull-mode).
 
@@ -184,12 +184,12 @@ trading. The existing Pyth seed/deployment/verification scripts target the
 original contracts and cannot supply Atlas feed IDs or constructors.
 
 The Atlas-specific seeder registers BTC, ETH, and SOL in options using the
-private defaults `0x000004a6`, `0x000004a7`, and `0x000004a9`. Set
+public defaults `0x00000272`, `0x00000278`, and `0x0000027b`. Set
 `ATLAS_BTC_FEED_ID`, `ATLAS_ETH_FEED_ID`, and `ATLAS_SOL_FEED_ID` in `.env` to
 override these defaults; missing or blank values keep them. Simulate with
 `bash script/deploy/seed-atlas-pairs.sh .env option` or the `prediction` target,
 then add `--broadcast`. Prediction and perpetuals both register the requested
-15 markets (eight crypto and seven private stock feeds), in the order listed in
+15 markets (eight crypto and seven BNB Chain stock token feeds), in the order listed in
 `script/AtlasInitialPairConfig.sol`. All required feeds must resolve to unique,
 nonzero bytes4 IDs before any pair transactions are prepared. All selected
 vault registries must be empty and owned by `PRIVATE_KEY`. Inspect receipts and

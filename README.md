@@ -52,12 +52,16 @@ value at entry. Payouts and fees convert back using that entry ratio, so the
 USD value of the tokens received can change with the collateral price.
 
 1. Set the target DEX addresses and the token addresses and feed IDs in
-   `.env`. The seeder supports WBTC, WETH, AAPLX, NVDAX and TSLAX as optional
+   `.env`. On [BNB Smart Chain Testnet](docs/perpdex-atlas.md#bnb-smart-chain-testnet),
+   [.env.example](.env.example) configures only WBNB for Atlas Coin-M.
+   Seed the perpetual markets first so the seeder can check the BNB/USD feed.
+   Other networks support WBTC, WETH, AAPLX, NVDAX and TSLAX as optional
    entries. Use the USD feed for the actual collateral token, including any
    token-to-underlying conversion. Pyth feed IDs are `bytes32` and Atlas feed
    IDs are `bytes4`. Set `COIN_M_<SYMBOL>_ENABLED=false` to seed an asset
    with deposits and new positions disabled.
-2. Simulate with `bash script/deploy/seed-coin-margin.sh .env both`. Use
+2. Simulate with `bash script/deploy/seed-coin-margin.sh .env`. The default
+   is Atlas on chain 97 and both vaults on other networks. Use
    `perp` or `atlas` to target one DEX. Add `--broadcast` as the last
    argument to register the assets using the DEX owner's key.
    For Atlas only, run `bash script/deploy/seed-atlas-coin-margin.sh .env`.
@@ -66,8 +70,14 @@ USD value of the tokens received can change with the collateral price.
    `fundLiquidity(token, amount)` to fund potential trader profits. The
    vault reserves each position's maximum token profit at opening. The owner
    can withdraw available liquidity and platform fees separately.
-4. Traders approve the Coin-M vault and call `depositCollateral(token, amount)`.
-   They then call `openPositionWithCollateral(pair, order, ...)` on the DEX.
+4. Traders call `openPositionWithCollateral(pair, order, ...)` on the DEX.
+   The vault uses free collateral first, including previous payouts. If it
+   needs more, approve the **vault** for the difference before opening.
+   The vault pulls that amount from the caller's wallet in the open transaction.
+   An unsuccessful open rolls back the transfer. A separate approval remains
+   in effect. Calling `depositCollateral` ahead of time is optional.
+   The vault emits `CollateralDeposited` for any wallet transfer followed by
+   `CollateralLocked` for the full order amount.
    The order contains `token`, `amount`, `minUsdMargin`, `leverage`, `isLong`,
    `takeProfit` and `stopLoss`. Amounts use token base units.
    `minUsdMargin` uses six-decimal USD units and sets the minimum acceptable
@@ -88,7 +98,10 @@ and fees stay in the collateral token. The DEX's LP shares, available pair
 liquidity and drawdown metrics measure the USDC pool, while open interest
 includes both position types. Disabling a collateral token blocks deposits
 and new positions. Existing positions can settle and traders can withdraw.
-Existing DEX addresses require a fresh deployment to use Coin-M.
+Wallet funding requires a new DEX deployment with its own vault. Check
+`supportsWalletFunding()` on that vault before offering wallet funding.
+Older vaults still require deposits. Balances and open positions remain with
+their original deployments.
 
 ## Prediction rounds
 
@@ -190,14 +203,16 @@ export PATH="$PATH:$HOME/.foundry/bin"
 forge --version
 ```
 
-Create a local `.env` using [.env.example](.env.example) and configure:
+Create a local `.env` using [.env.example](.env.example). It targets
+[BNB Smart Chain Testnet](docs/perpdex-atlas.md#bnb-smart-chain-testnet)
+by default. Replace the network and collateral settings together when
+switching chains.
 
 ```dotenv
 PRIVATE_KEY=0xYOUR_DEPLOYER_PRIVATE_KEY
 RPC_URL=https://your-rpc-url
 CHAIN_ID=YOUR_CHAIN_ID
-DEPLOY_MOCK_USDC=true
-USDC_ADDRESS=                  # Set for single-vault deployments or when DEPLOY_MOCK_USDC=false
+USDC_ADDRESS=                  # Input for single vaults, output for combined Atlas
 ATLAS_SIGNER=0xYOUR_TRUSTED_ATLAS_SIGNER
 ATLAS_MAX_PRICE_AGE=5
 PREDICTION_FEE_BPS=300
@@ -216,10 +231,10 @@ set +a
 export FOUNDRY_PROFILE=default
 ```
 
-### Optional: fresh test USDC
+### Test collateral
 
-The combined Atlas deployment creates a six-decimal `MockUSDC` by default.
-Set `DEPLOY_MOCK_USDC=false` and provide `USDC_ADDRESS` to reuse an existing token.
+Every new combined Atlas deployment creates a six-decimal `MockUSDC` first.
+All three vaults share it, even if `DEPLOY_MOCK_USDC=false` or `USDC_ADDRESS` is set.
 For a single-vault deployment, supply an existing token address or create one first:
 
 ```bash
@@ -274,7 +289,7 @@ Save addresses from confirmed receipts:
 
 | Environment variable | Address |
 | --- | --- |
-| `USDC_ADDRESS` | Shared collateral (the new MockUSDC when deployed) |
+| `USDC_ADDRESS` | Fresh MockUSDC shared by the three Atlas vaults |
 | `PERPDEX_ATLAS_ADDRESS` | Perpetual vault |
 | `ATLAS_PPUSDC_ADDRESS` | Its fresh `ppUSDC` token |
 | `PREDICTION_MARKET_AMM_ATLAS_ADDRESS` | Prediction vault |

@@ -28,6 +28,7 @@ contract ConfigureAtlasPairs is AtlasInitialPairConfig {
             require(config.perp.code.length > 0, "No PerpDexAtlas at target");
             PerpDexAtlas dex = PerpDexAtlas(config.perp);
             require(dex.owner() == owner, "Signer is not Atlas perp owner");
+            if (block.chainid == BNB_TESTNET) _checkBnbTestnetPerp(dex);
             // All registered pairs have strictly positive weights, including inactive pairs.
             require(dex.totalLiquidityRatio() == 0, "Atlas perp pairs already initialized");
         }

@@ -40,6 +40,7 @@ contract CoinMarginVault is ReentrancyGuard {
     }
 
     ICoinMarginDex public immutable dex;
+    bool public constant supportsWalletFunding = true;
     bool private immutable atlas;
     mapping(address => Collateral) public collateral;
     mapping(address => mapping(address => uint256)) public balances; // token => trader => amount
@@ -94,7 +95,7 @@ contract CoinMarginVault is ReentrancyGuard {
 
     function depositCollateral(address token, uint256 amount) external nonReentrant {
         if (!collateral[token].enabled) revert InvalidCollateral();
-        _receive(token, amount);
+        _receive(token, msg.sender, amount);
         balances[token][msg.sender] += amount;
         emit CollateralDeposited(token, msg.sender, amount);
     }
@@ -108,7 +109,7 @@ contract CoinMarginVault is ReentrancyGuard {
 
     function fundLiquidity(address token, uint256 amount) external onlyOwner nonReentrant {
         if (!collateral[token].enabled) revert InvalidCollateral();
-        _receive(token, amount);
+        _receive(token, msg.sender, amount);
         availableLiquidity[token] += amount;
         emit LiquidityFunded(token, amount);
     }
@@ -134,13 +135,12 @@ contract CoinMarginVault is ReentrancyGuard {
         uint256 price,
         int32 exponent,
         uint256 maxTP
-    ) external onlyDex returns (uint256 usdMargin) {
+    ) external onlyDex nonReentrant returns (uint256 usdMargin) {
         address token = order.token;
         uint256 amount = order.amount;
         Collateral memory config = collateral[token];
         if (!config.enabled) revert InvalidCollateral();
         if (amount == 0 || price == 0 || exponent < -36 || exponent > 36) revert InvalidAmount();
-        if (amount > balances[token][trader]) revert InsufficientBalance();
 
         // Normalize to six-decimal USD units, rounding down for position sizing.
         int256 scale = int256(uint256(config.decimals)) - int256(exponent) - 6;
@@ -150,7 +150,15 @@ contract CoinMarginVault is ReentrancyGuard {
 
         uint256 reservedProfit = Math.mulDiv(Math.mulDiv(usdMargin, maxTP, 1e18), amount, usdMargin);
         if (reservedProfit > availableLiquidity[token]) revert InsufficientLiquidity();
-        balances[token][trader] -= amount;
+        // Reuse free collateral, pulling only the remainder from the trader who called the DEX.
+        uint256 balance = balances[token][trader];
+        if (amount > balance) {
+            uint256 shortfall = amount - balance;
+            _receive(token, trader, shortfall);
+            emit CollateralDeposited(token, trader, shortfall);
+            balance = amount;
+        }
+        balances[token][trader] = balance - amount;
         availableLiquidity[token] -= reservedProfit;
         positions[id] = CollateralPosition(token, amount, reservedProfit, 0);
         emit CollateralLocked(id, token, trader, amount, usdMargin);
@@ -160,6 +168,7 @@ contract CoinMarginVault is ReentrancyGuard {
     function settle(bytes32 id, address trader, uint256 margin, uint256 payout, uint256 platformFee)
         external
         onlyDex
+        nonReentrant
         returns (bool)
     {
         CollateralPosition storage position = positions[id];
@@ -177,11 +186,11 @@ contract CoinMarginVault is ReentrancyGuard {
         return true;
     }
 
-    function _receive(address token, uint256 amount) private {
+    function _receive(address token, address from, uint256 amount) private {
         if (amount == 0) revert InvalidAmount();
         IERC20 asset = IERC20(token);
         uint256 beforeBalance = asset.balanceOf(address(this));
-        asset.safeTransferFrom(msg.sender, address(this), amount);
+        asset.safeTransferFrom(from, address(this), amount);
         if (asset.balanceOf(address(this)) != beforeBalance + amount) revert UnsupportedTransfer();
     }
 

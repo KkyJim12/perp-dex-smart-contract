@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.20;
 
-import {Script} from "forge-std/Script.sol";
+import {AtlasSeedConfig} from "./AtlasSeedConfig.sol";
 import {PerpDexAtlas} from "../src/PerpDexAtlas.sol";
 import {OptionAMMAtlas} from "../src/OptionAMMAtlas.sol";
 import {PredictionMarketAMMAtlas} from "../src/PredictionMarketAMMAtlas.sol";
 
 /// @dev Initial Atlas markets using Atlas-assigned bytes4 feeds.
-abstract contract AtlasInitialPairConfig is Script {
+abstract contract AtlasInitialPairConfig is AtlasSeedConfig {
     uint256 internal constant INITIAL_ATLAS_MAX_TP = 5e18;
 
     struct AtlasPair {
@@ -20,26 +20,28 @@ abstract contract AtlasInitialPairConfig is Script {
 
     function _initialAtlasPairs(bool includeAllMarkets) internal view returns (AtlasPair[] memory pairs) {
         pairs = new AtlasPair[](includeAllMarkets ? 15 : 3);
-        // Private Atlas feeds supplied by the user in the My Feeds screenshot.
-        // BTC #1190 is quoted in USDT; BTC_USD remains the application market name.
-        pairs[0] = _pair("BTC_USD", "ATLAS_BTC_FEED_ID", 0x000004a6, 20, 500_000e6, 500); // 1190
-        pairs[1] = _pair("ETH_USD", "ATLAS_ETH_FEED_ID", 0x000004a7, 10, 500_000e6, 500); // 1191
-        pairs[2] = _pair("SOL_USD", "ATLAS_SOL_FEED_ID", 0x000004a9, 10, 500_000e6, 500); // 1193
+        // Public USD feeds from https://atlasoracle.io/feeds. Stock tickers use BNB Chain tokens.
+        pairs[0] = _pair("BTC_USD", "ATLAS_BTC_FEED_ID", 0x00000272, 20, 500_000e6, 500); // 626 BTC/USD
+        pairs[1] = _pair("ETH_USD", "ATLAS_ETH_FEED_ID", 0x00000278, 10, 500_000e6, 500); // 632 ETH/USD
+        pairs[2] = _pair("SOL_USD", "ATLAS_SOL_FEED_ID", 0x0000027b, 10, 500_000e6, 500); // 635 SOL/USD
         if (includeAllMarkets) {
-            pairs[3] = _pair("BNB_USD", "ATLAS_BNB_FEED_ID", 0x000004aa, 10, 500_000e6, 250); // 1194
-            pairs[4] = _pair("HYPE_USD", "ATLAS_HYPE_FEED_ID", 0x000004ab, 2, 500_000e6, 250); // 1195
-            pairs[5] = _pair("DOGE_USD", "ATLAS_DOGE_FEED_ID", 0x000004ac, 5, 500_000e6, 250); // 1196
-            pairs[6] = _pair("XRP_USD", "ATLAS_XRP_FEED_ID", 0x000004ad, 5, 500_000e6, 250); // 1197
-            pairs[7] = _pair("ZEC_USD", "ATLAS_ZEC_FEED_ID", 0x000004ae, 5, 500_000e6, 250); // 1198
-            pairs[8] = _pair("AAPL_USD", "ATLAS_AAPL_FEED_ID", 0x000004af, 5, 50_000e6, 100); // 1199
-            pairs[9] = _pair("MSFT_USD", "ATLAS_MSFT_FEED_ID", 0x000004b0, 5, 50_000e6, 100); // 1200
-            pairs[10] = _pair("AMZN_USD", "ATLAS_AMZN_FEED_ID", 0x000004b2, 5, 50_000e6, 100); // 1202
-            pairs[11] = _pair("GOOGL_USD", "ATLAS_GOOGL_FEED_ID", 0x000004b1, 5, 50_000e6, 100); // 1201
-            pairs[12] = _pair("META_USD", "ATLAS_META_FEED_ID", 0x000004b4, 5, 50_000e6, 100); // 1204
-            pairs[13] = _pair("NVDA_USD", "ATLAS_NVDA_FEED_ID", 0x000004b3, 5, 50_000e6, 100); // 1203
-            pairs[14] = _pair("TSLA_USD", "ATLAS_TSLA_FEED_ID", 0x000004b5, 5, 50_000e6, 100); // 1205
+            pairs[3] = _pair("BNB_USD", "ATLAS_BNB_FEED_ID", 0x00000279, 10, 500_000e6, 250); // 633 BNB/USD
+            pairs[4] = _pair("HYPE_USD", "ATLAS_HYPE_FEED_ID", 0x00000275, 2, 500_000e6, 250); // 629 HYPE/USD
+            pairs[5] = _pair("DOGE_USD", "ATLAS_DOGE_FEED_ID", 0x00000274, 5, 500_000e6, 250); // 628 DOGE/USD
+            pairs[6] = _pair("XRP_USD", "ATLAS_XRP_FEED_ID", 0x0000027a, 5, 500_000e6, 250); // 634 XRP/USD
+            pairs[7] = _pair("ZEC_USD", "ATLAS_ZEC_FEED_ID", 0x00000282, 5, 500_000e6, 250); // 642 ZEC/USD
+            pairs[8] = _pair("AAPL_USD", "ATLAS_AAPL_FEED_ID", 0x000003d3, 5, 50_000e6, 100); // 979 AAPLB/USD
+            pairs[9] = _pair("MSFT_USD", "ATLAS_MSFT_FEED_ID", 0x000003af, 5, 50_000e6, 100); // 943 MSFTB/USD
+            pairs[10] = _pair("AMZN_USD", "ATLAS_AMZN_FEED_ID", 0x000003d5, 5, 50_000e6, 100); // 981 AMZNB/USD
+            pairs[11] = _pair("GOOGL_USD", "ATLAS_GOOGL_FEED_ID", 0x000003b8, 5, 50_000e6, 100); // 952 GOOGLB/USD
+            pairs[12] = _pair("META_USD", "ATLAS_META_FEED_ID", 0x000003b0, 5, 50_000e6, 100); // 944 METAB/USD
+            pairs[13] = _pair("NVDA_USD", "ATLAS_NVDA_FEED_ID", 0x000003a6, 5, 50_000e6, 100); // 934 NVDAB/USD
+            pairs[14] = _pair("TSLA_USD", "ATLAS_TSLA_FEED_ID", 0x000003a5, 5, 50_000e6, 100); // 933 TSLAB/USD
         }
         for (uint256 i; i < pairs.length; ++i) {
+            // BNB testnet uses raw backend maxOIPercentage values as relative LP weights.
+            // Crypto values are 100 times the legacy weights. Each stock has weight 1,500.
+            if (block.chainid == BNB_TESTNET) pairs[i].weight = i < 8 ? pairs[i].weight * 100 : 1_500;
             for (uint256 j; j < i; ++j) {
                 require(pairs[i].feedId != pairs[j].feedId, "Duplicate Atlas feed ID");
             }
@@ -55,7 +57,7 @@ abstract contract AtlasInitialPairConfig is Script {
         uint256 leverage
     ) private view returns (AtlasPair memory) {
         bytes memory raw = _atlasFeedBytes(feedVariable);
-        // Missing or blank overrides use the user-supplied private feed defaults.
+        // Missing or blank overrides use the public feed defaults.
         if (raw.length == 0) {
             require(defaultFeed != bytes4(0), string.concat(feedVariable, " is required"));
             return AtlasPair(name, defaultFeed, weight, size, leverage);

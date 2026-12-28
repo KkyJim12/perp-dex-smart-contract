@@ -6,8 +6,9 @@ cd "$SCRIPT_DIR/../.."
 
 usage() {
     echo "Usage: bash script/deploy/deploy-atlas.sh [environment-file] [--dry-run|--broadcast] [--resume|--start-fresh]"
-    echo "  Default: simulate all three Atlas vaults with fresh LP tokens and MockUSDC."
-    echo "  Set DEPLOY_MOCK_USDC=false to use an existing six-decimal USDC_ADDRESS."
+    echo "  Each new deployment creates MockUSDC, three Atlas vaults and fresh LP tokens."
+    echo "  Default: simulate without sending transactions."
+    echo "  BNB testnet defaults to 0.2 Gwei for new transactions. Override with ETH_GAS_PRICE."
     echo "  --broadcast    Send deployment transactions to the configured network."
     echo "  --resume       Resume the saved broadcast; requires --broadcast."
     echo "  --start-fresh  Archive an unfinished broadcast and deploy anew; requires --broadcast."
@@ -56,13 +57,7 @@ set -a
 source <(tr -d '\r' < "$ENV_FILE")
 set +a
 
-export DEPLOY_MOCK_USDC="${DEPLOY_MOCK_USDC:-true}"
 REQUIRED_VARS=(PRIVATE_KEY RPC_URL CHAIN_ID)
-case "$DEPLOY_MOCK_USDC" in
-    true) ;;
-    false) REQUIRED_VARS+=(USDC_ADDRESS) ;;
-    *) echo "Error: DEPLOY_MOCK_USDC must be true or false." >&2; exit 1 ;;
-esac
 for REQUIRED_VAR in "${REQUIRED_VARS[@]}"; do
     if [[ -z "${!REQUIRED_VAR:-}" ]]; then
         echo "Error: $REQUIRED_VAR is not set in $ENV_FILE." >&2
@@ -108,10 +103,10 @@ fi
 
 echo "Atlas deployment: PerpDexAtlas, OptionAMMAtlas, PredictionMarketAMMAtlas and fresh LP tokens"
 echo "Chain ID: $CHAIN_ID"
-if [[ "$DEPLOY_MOCK_USDC" == "true" ]]; then
-    echo "Collateral: fresh MockUSDC"
+if [[ "$RECOVERY_MODE" == "--resume" ]]; then
+    echo "Collateral: continuing the saved deployment with its original token"
 else
-    echo "Existing USDC: $USDC_ADDRESS"
+    echo "Collateral: fresh MockUSDC (ignores DEPLOY_MOCK_USDC and USDC_ADDRESS)"
 fi
 echo "Atlas signer: $ATLAS_SIGNER"
 echo "Perp price age: $ATLAS_MAX_PRICE_AGE seconds; prediction fee: $PREDICTION_FEE_BPS bps"
@@ -129,8 +124,15 @@ if [[ "$RECOVERY_MODE" == "--resume" ]]; then
     # Resume skips run(), so load the signer explicitly for the saved transactions.
     FORGE_ARGS+=(--private-key "$PRIVATE_KEY")
 fi
-if [[ "$CHAIN_ID" == "56" ]]; then
+# BNB testnet nodes can quote 0.05 Gwei even when validators require more.
+if [[ "$CHAIN_ID" == "56" || "$CHAIN_ID" == "97" ]]; then
     FORGE_ARGS+=(--legacy)
+fi
+if [[ "$CHAIN_ID" == "97" ]]; then
+    FORGE_ARGS+=(--with-gas-price "${ETH_GAS_PRICE:-200000000}")
+    if [[ "$RECOVERY_MODE" == "--resume" ]]; then
+        echo "Previously signed transactions may retain their original gas price on resume."
+    fi
 fi
 
 if ! forge "${FORGE_ARGS[@]}"; then
@@ -141,7 +143,7 @@ fi
 
 if [[ "$RUN_MODE" == "--broadcast" ]]; then
     echo "Deployment confirmed. Save the Atlas addresses from broadcast/DeployAtlas.s.sol/$CHAIN_ID/run-latest.json."
-    echo "If the broadcast deployed MockUSDC, save its confirmed address as USDC_ADDRESS in $ENV_FILE."
+    echo "Save the confirmed collateral address as USDC_ADDRESS in $ENV_FILE."
     echo "On resume, use saved receipts rather than addresses from another simulation."
     echo "Read shareToken() on the confirmed PredictionMarketAMMAtlas for ATLAS_PMUSDC_ADDRESS."
     echo "After saving addresses, verify with: bash script/deploy/verify-atlas.sh $ENV_FILE"

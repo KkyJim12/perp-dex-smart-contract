@@ -14,8 +14,12 @@ and payouts remain attached to the user's existing EOA. See
 ## Markets with AtlasOracle
 
 The combined runner deploys a fresh six-decimal MockUSDC for all three Atlas
-vaults, each with its own LP token. To reuse existing collateral, set
-`DEPLOY_MOCK_USDC=false` and provide `USDC_ADDRESS`.
+vaults, each with its own LP token. New runs ignore `DEPLOY_MOCK_USDC` and
+`USDC_ADDRESS`. Resuming continues the saved transactions with their original collateral.
+On BNB Smart Chain mainnet and testnet, the runner uses legacy gas pricing.
+On testnet (chain 97), new transactions default to 0.2 Gwei. Set `ETH_GAS_PRICE`
+in wei to override it. A resumed transaction may retain its original signed price.
+Check the receipt and deployer nonce before retrying a stalled transaction.
 Configure `PRIVATE_KEY`, `RPC_URL`, `CHAIN_ID`, and
 `ATLAS_SIGNER` in `.env`, then run from Git Bash, macOS, or Linux:
 
@@ -50,8 +54,8 @@ runner checks the RPC chain ID and supports `--broadcast --start-fresh` to
 archive an unfinished broadcast and deploy new contracts. Previously deployed
 contracts remain on-chain. Save confirmed addresses from
 `broadcast/DeployAtlas.s.sol/<CHAIN_ID>/run-latest.json` into the six Atlas
-address variables in `.env`. Save the new MockUSDC address as `USDC_ADDRESS` if
-deployed. Obtain prediction's LP address with `shareToken()` on the confirmed
+address variables in `.env`. Save the new MockUSDC address as `USDC_ADDRESS`.
+Obtain prediction's LP address with `shareToken()` on the confirmed
 vault. The runner does not modify `.env`.
 
 After saving the six Atlas addresses and `USDC_ADDRESS` in `.env`, verify only
@@ -83,14 +87,12 @@ executes. Resolve after expiry using a fresh quote at execution time, including
 when the worker is delayed. Prediction quotes must be at most five seconds old.
 
 Seed the Atlas pair registries after deployment. Set `PRIVATE_KEY`, `RPC_URL`,
-`CHAIN_ID`, and the three Atlas vault addresses in `.env`. Feed defaults use the
-user's private Atlas feeds from the supplied My Feeds screenshot: BTC #1190,
-ETH #1191, SOL #1193, BNB #1194, HYPE #1195, DOGE #1196, XRP #1197, ZEC #1198,
-AAPL #1199, MSFT #1200, AMZN #1202, GOOGL #1201, META #1204, NVDA #1203,
-and TSLA #1205. Missing or blank overrides use these defaults. Set
-`ATLAS_*_FEED_ID` from `.env.example` to override a mapping (format: `0x` plus
-eight hex digits). BTC #1190 is BTC/USDT; the application retains the BTC_USD
-market name and consumes the signed price directly.
+`CHAIN_ID`, and the three Atlas vault addresses in `.env`. The [feed table](atlas-markets.md)
+lists the public Atlas USD IDs for eight crypto markets and seven BNB Chain
+stock tokens. Missing or blank overrides use these defaults. An explicit
+`ATLAS_*_FEED_ID` must contain `0x` followed by eight hex digits. Keep the
+matching Coin-M collateral ID and backend catalogue in sync. Changing these
+values does not update registered markets or existing collateral on chain.
 
 ```bash
 # Simulate all initial pairs before broadcasting.

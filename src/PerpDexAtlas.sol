@@ -719,7 +719,7 @@ contract PerpDexAtlas is PullOracleConsumerStandard {
         _openPosition(pairs, order);
     }
 
-    /// @notice Open with deposited Coin-M collateral using oracle data for the market and collateral.
+    /// @notice Open with free Coin-M collateral and pull any shortfall from the caller's wallet.
     function openPositionWithCollateral(string calldata pairs, CoinMarginVault.Order calldata order)
         external
         whenTradingActive
@@ -777,6 +777,8 @@ contract PerpDexAtlas is PullOracleConsumerStandard {
             uint256 quote = _getAtlasPrice(bytes4(collateralFeed));
             if (bytes4(collateralFeed) == info.atlasFeedId) price = quote;
             margin = coinMarginVault.lockCollateral(id, msg.sender, order, quote, -8, info.maxTP);
+            // A token callback must not consume this position ID through a nested USD-M open.
+            require(id == _nextPositionId());
         }
 
         bool isLong = order.isLong;

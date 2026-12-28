@@ -191,36 +191,36 @@ contract ConfigureAtlasPairsTest is Test {
         _assertEmpty();
     }
 
-    function testBlankNewCryptoOverrideUsesPrivateDefault() public {
+    function testBlankCryptoOverrideUsesPublicDefault() public {
         AtlasPairSeedFixture script = _script();
         script.setFeed("ATLAS_XRP_FEED_ID", hex"");
         script.run();
-        assertEq(perp.pairInfo("XRP_USD").atlasFeedId, bytes4(0x000004ad));
-        assertEq(prediction.atlasFeedIds(6), bytes4(0x000004ad));
+        assertEq(perp.pairInfo("XRP_USD").atlasFeedId, bytes4(0x0000027a));
+        assertEq(prediction.atlasFeedIds(6), bytes4(0x0000027a));
     }
 
-    function testDefaultFeedIdsMatchUserPrivateFeedsScreenshot() public {
+    function testDefaultFeedIdsMatchPublicAtlasCatalog() public {
         AtlasPairSeedFixture script = _script();
         script.useDefaultFeeds();
         // An explicitly blank override also uses the default.
         script.setFeed("ATLAS_BTC_FEED_ID", hex"");
         script.run();
         bytes4[15] memory expected = [
-            bytes4(0x000004a6),
-            bytes4(0x000004a7),
-            bytes4(0x000004a9),
-            bytes4(0x000004aa),
-            bytes4(0x000004ab),
-            bytes4(0x000004ac),
-            bytes4(0x000004ad),
-            bytes4(0x000004ae),
-            bytes4(0x000004af),
-            bytes4(0x000004b0),
-            bytes4(0x000004b2),
-            bytes4(0x000004b1),
-            bytes4(0x000004b4),
-            bytes4(0x000004b3),
-            bytes4(0x000004b5)
+            bytes4(0x00000272),
+            bytes4(0x00000278),
+            bytes4(0x0000027b),
+            bytes4(0x00000279),
+            bytes4(0x00000275),
+            bytes4(0x00000274),
+            bytes4(0x0000027a),
+            bytes4(0x00000282),
+            bytes4(0x000003d3),
+            bytes4(0x000003af),
+            bytes4(0x000003d5),
+            bytes4(0x000003b8),
+            bytes4(0x000003b0),
+            bytes4(0x000003a6),
+            bytes4(0x000003a5)
         ];
         string[15] memory names = [
             "BTC_USD",

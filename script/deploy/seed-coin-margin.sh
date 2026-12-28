@@ -3,16 +3,16 @@ set -euo pipefail
 
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
     echo "Usage: bash script/deploy/seed-coin-margin.sh [environment-file] [both|perp|atlas] [--dry-run|--broadcast]"
-    echo "Defaults to .env, both contracts, and a local simulation."
+    echo "Defaults to .env and a simulation. Uses atlas on BNB testnet and both contracts elsewhere."
     exit 0
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR/../.."
 ENV_FILE="${1:-.env}"
-TARGET="${2:-both}"
+TARGET="${2:-}"
 MODE="${3:---dry-run}"
-if [[ "$#" -gt 3 || ("$TARGET" != both && "$TARGET" != perp && "$TARGET" != atlas) ||
+if [[ "$#" -gt 3 || (-n "$TARGET" && "$TARGET" != both && "$TARGET" != perp && "$TARGET" != atlas) ||
     ("$MODE" != --dry-run && "$MODE" != --broadcast) ]]; then
     echo "Usage: bash script/deploy/seed-coin-margin.sh [environment-file] [both|perp|atlas] [--dry-run|--broadcast]" >&2
     exit 1
@@ -25,6 +25,10 @@ set -a
 # shellcheck disable=SC1090
 source <(tr -d '\r' < "$ENV_FILE")
 set +a
+if [[ -z "$TARGET" ]]; then
+    TARGET=both
+    if [[ "${CHAIN_ID:-}" == 97 ]]; then TARGET=atlas; fi
+fi
 export COIN_M_SEED_TARGET="$TARGET"
 
 : "${PRIVATE_KEY:?PRIVATE_KEY is required}"

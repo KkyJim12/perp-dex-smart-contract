@@ -29,6 +29,11 @@ contract CoinMarginTestToken is ERC20 {
 }
 
 contract CoinMarginTest is AtlasSignedTest {
+    event CollateralDeposited(address indexed token, address indexed trader, uint256 amount);
+    event CollateralLocked(
+        bytes32 indexed positionId, address indexed token, address indexed trader, uint256 amount, uint256 usdMargin
+    );
+
     bytes32 private constant MARKET = bytes32(uint256(1));
     bytes32 private constant STOCK = bytes32(uint256(2));
     string private constant PAIR = "BTC_USD";
@@ -60,8 +65,14 @@ contract CoinMarginTest is AtlasSignedTest {
     }
 
     function testPythStockProfitAndWithdrawalUseEntryConversion() public {
-        bytes32 id = _openPyth();
         CoinMarginVault vault = perp.coinMarginVault();
+        assertTrue(vault.supportsWalletFunding());
+        assertEq(vault.balances(address(stock), trader), 0);
+        bytes32 id = _openPyth();
+        assertEq(stock.balanceOf(trader), 0);
+        assertEq(stock.balanceOf(address(vault)), 11e6);
+        assertEq(stock.allowance(trader, address(vault)), 0);
+        assertEq(vault.balances(address(stock), trader), 0);
         assertEq(pyth.getPrice(STOCK).expo, -4);
         assertEq(perp.positionWorstCaseProfit(id), 400e6);
         assertEq(perp.totalWorstCaseProfit(), 0);
@@ -134,6 +145,8 @@ contract CoinMarginTest is AtlasSignedTest {
         );
         _reject(address(atlas), trader, callData, _atlasPrices(block.timestamp - 6), _reason("Stale oracle price"));
         _execute(address(atlas), trader, callData, _atlasPrices(block.timestamp));
+        assertEq(weth.balanceOf(trader), 0);
+        assertEq(weth.balanceOf(address(atlas.coinMarginVault())), 2.1e18);
 
         bytes32 id = _firstPosition(address(atlas));
         uint256 quotedAmount = 0.293e18; // 0.1 ETH margin + 0.2 ETH gross profit, less 3.5% of profit.
@@ -149,7 +162,67 @@ contract CoinMarginTest is AtlasSignedTest {
         assertEq(atlas.getPoolValue(), 0);
     }
 
-    function testAtlasRejectsSlippageAndRollsBackCreditOnInvalidTrade() public {
+    function testAtlasUsesFreeBalanceAndPullsOnlyShortfall() public {
+        CoinMarginVault vault = atlas.coinMarginVault();
+        vm.prank(trader);
+        vault.depositCollateral(address(weth), 0.04e18);
+        assertEq(weth.allowance(trader, address(vault)), 0.06e18);
+
+        bytes memory callData = abi.encodeCall(atlas.openPositionWithCollateral, (PAIR, _order(address(weth), 0.1e18)));
+        bytes memory prices = _atlasPrices(block.timestamp);
+        vm.expectEmit(true, true, false, true, address(vault));
+        emit CollateralDeposited(address(weth), trader, 0.06e18);
+        vm.expectEmit(false, true, true, true, address(vault));
+        emit CollateralLocked(bytes32(0), address(weth), trader, 0.1e18, 200e6);
+        _execute(address(atlas), trader, callData, prices);
+        assertEq(vault.balances(address(weth), trader), 0);
+        assertEq(weth.balanceOf(trader), 0);
+        assertEq(weth.allowance(trader, address(vault)), 0);
+        assertEq(vault.availableLiquidity(address(weth)), 1.8e18);
+    }
+
+    function testPythReusesSettledCollateralWithoutWalletAllowance() public {
+        _openPyth();
+        perp.closeAllPositions();
+        CoinMarginVault vault = perp.coinMarginVault();
+        assertEq(stock.allowance(trader, address(vault)), 0);
+        _openPyth();
+        assertEq(vault.balances(address(stock), trader), 0);
+        assertEq(stock.balanceOf(address(vault)), 11e6);
+    }
+
+    function testAtlasMissingApprovalLeavesVaultUntouched() public {
+        CoinMarginVault vault = atlas.coinMarginVault();
+        vm.prank(trader);
+        weth.approve(address(vault), 0);
+        _reject(
+            address(atlas),
+            trader,
+            abi.encodeCall(atlas.openPositionWithCollateral, (PAIR, _order(address(weth), 0.1e18))),
+            _atlasPrices(block.timestamp),
+            abi.encodeWithSignature("ERC20InsufficientAllowance(address,uint256,uint256)", address(vault), 0, 0.1e18)
+        );
+        assertEq(weth.balanceOf(trader), 0.1e18);
+        assertEq(vault.availableLiquidity(address(weth)), 2e18);
+    }
+
+    function testAtlasRejectsTransferWithoutExactReceipt() public {
+        CoinMarginVault vault = atlas.coinMarginVault();
+        vm.mockCall(
+            address(weth), abi.encodeCall(weth.transferFrom, (trader, address(vault), 0.1e18)), abi.encode(true)
+        );
+        _reject(
+            address(atlas),
+            trader,
+            abi.encodeCall(atlas.openPositionWithCollateral, (PAIR, _order(address(weth), 0.1e18))),
+            _atlasPrices(block.timestamp),
+            abi.encodeWithSelector(CoinMarginVault.UnsupportedTransfer.selector)
+        );
+        assertEq(vault.availableLiquidity(address(weth)), 2e18);
+        assertEq(weth.balanceOf(trader), 0.1e18);
+    }
+
+    function testAtlasRejectsSlippageAndRollsBackTransferOnInvalidTrade() public {
         CoinMarginVault.Order memory order = _order(address(weth), 0.1e18);
         order.minUsdMargin = 200e6 + 1;
         _reject(
@@ -169,7 +242,9 @@ contract CoinMarginTest is AtlasSignedTest {
             _reason("Leverage exceeds pair maximum")
         );
         CoinMarginVault vault = atlas.coinMarginVault();
-        assertEq(vault.balances(address(weth), trader), 0.1e18);
+        assertEq(vault.balances(address(weth), trader), 0);
+        assertEq(weth.balanceOf(trader), 0.1e18);
+        assertEq(weth.allowance(trader, address(vault)), 0.1e18);
         assertEq(vault.availableLiquidity(address(weth)), 2e18);
     }
 
@@ -233,10 +308,8 @@ contract CoinMarginTest is AtlasSignedTest {
         token.approve(address(vault), lp);
         vault.fundLiquidity(address(token), lp);
         token.mint(trader, margin);
-        vm.startPrank(trader);
+        vm.prank(trader);
         token.approve(address(vault), margin);
-        vault.depositCollateral(address(token), margin);
-        vm.stopPrank();
     }
 
     function _openPyth() private returns (bytes32 id) {

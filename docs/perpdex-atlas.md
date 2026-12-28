@@ -56,7 +56,7 @@ seed pairs, or deploy the other markets.
 
 Register each pair using its Atlas-assigned **bytes4** feed ID:
 
-To seed the eight crypto and seven private stock-feed perpetual pairs, run
+To seed the eight crypto and seven tokenized stock perpetual pairs, run
 `bash script/deploy/seed-atlas-pairs.sh .env perp` to simulate, then add
 `--broadcast` to send. The target must be owned by `PRIVATE_KEY` and have no
 registered pairs. The default `all` target also seeds the Atlas option and
@@ -67,7 +67,8 @@ Feed mappings and overrides are listed in `.env.example` and
 Missing required feeds fail validation before any pairs are added.
 
 ```solidity
-dex.addPair("BTC_USD", atlasBtcFeedId, 20, 50_000e6, 2, 100, 5e18);
+// BNB Smart Chain Testnet
+dex.addPair("BTC_USD", atlasBtcFeedId, 2_000, 500_000e6, 2, 500, 5e18);
 ```
 
 Obtain the feed IDs and service credentials from Atlas onboarding. Pyth's bytes32
@@ -75,6 +76,48 @@ IDs and the repository's Pyth pair seeder cannot be used here. Zero feed IDs are
 rejected. For USDC positions, fund the pool through `depositLP` after
 configuring pairs. For ERC-20 collateral, follow the
 [Coin-M setup and order flow](../README.md#coin-m-collateral).
+
+## BNB Smart Chain Testnet
+
+[.env.example](../.env.example) targets chain `97` at
+`https://bsc-testnet-dataseed.bnbchain.org`. Use [BscScan Testnet](https://testnet.bscscan.com)
+to inspect confirmed deployments. Set `PERPDEX_ATLAS_ADDRESS` to the chain 97
+vault. Both seeders compare its `atlasSigner()` and `maxPriceAge()` with
+`ATLAS_SIGNER` and `ATLAS_MAX_PRICE_AGE` and check that USDC has six decimals.
+
+Run the pair simulation first. After checking it, repeat with `--broadcast`
+in place of `--dry-run` and wait for confirmation. Then simulate and register
+the collateral the same way.
+
+```bash
+bash script/deploy/seed-atlas-pairs.sh .env perp --dry-run
+bash script/deploy/seed-atlas-coin-margin.sh .env --dry-run
+```
+
+The backend's raw `maxOIPercentage` values become relative `liquidityRatio`
+weights. The contract uses their sum of 17,200 as the denominator. For example,
+BTC receives 2,000 / 17,200 of the USDC pool's profit budget. With `maxTP = 5e18`,
+the per-side open margin limit is that budget divided by 10. There is no
+independent percentage cap on leveraged open interest. All pairs start at 2x.
+
+| Markets | Weight per market | Max leverage | Max position in USDC |
+| --- | ---: | ---: | ---: |
+| BTC | 2,000 | 500x | 500,000 |
+| ETH, SOL | 1,000 | 500x | 500,000 |
+| BNB | 1,000 | 250x | 500,000 |
+| HYPE | 200 | 250x | 500,000 |
+| DOGE, XRP, ZEC | 500 | 250x | 500,000 |
+| AAPL, MSFT, AMZN, GOOGL, META, NVDA, TSLA | 1,500 | 100x | 50,000 |
+
+The default Coin-M collateral is WBNB only. The seeder checks that WBNB has
+18 decimals and that its Atlas feed matches the registered BNB_USD market.
+It stores `bytes32(bytes4(feedId))` in the vault. Earlier environment files
+can still specify BTCB, WETH, NVDAON, AAPLON and TSLAON. Omitting a token
+leaves any existing on-chain registration unchanged.
+
+| Collateral | Perpetual market | Atlas feed |
+| --- | --- | --- |
+| WBNB | BNB_USD | `0x00000279` (BNB/USD) |
 
 ## Transaction API
 

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.20;
 
-import {Script} from "forge-std/Script.sol";
+import {IERC20Metadata} from "lib/openzeppelin-contracts/contracts/token/ERC20/extensions/IERC20Metadata.sol";
+import {AtlasSeedConfig} from "./AtlasSeedConfig.sol";
 import {CoinMarginVault} from "../src/CoinMarginVault.sol";
+import {PerpDexAtlas} from "../src/PerpDexAtlas.sol";
 
 interface ICoinMarginTarget {
     function owner() external view returns (address);
@@ -10,7 +12,7 @@ interface ICoinMarginTarget {
 }
 
 /// @notice Register the configured crypto and tokenized-stock ERC20s on either Coin-M vault.
-contract ConfigureCoinMargin is Script {
+contract ConfigureCoinMargin is AtlasSeedConfig {
     struct Asset {
         address token;
         bytes32 pythFeed;
@@ -18,42 +20,67 @@ contract ConfigureCoinMargin is Script {
         bool enabled;
     }
 
-    function run() external {
-        uint256 key = vm.envUint("PRIVATE_KEY");
-        bytes32 target = keccak256(bytes(vm.envOr("COIN_M_SEED_TARGET", string("both"))));
-        bool perp = target == keccak256("both") || target == keccak256("perp");
-        bool atlas = target == keccak256("both") || target == keccak256("atlas");
-        require(perp || atlas, "Select both, perp, or atlas");
+    function _targets() internal view virtual returns (uint256 key, address perp, address atlas) {
+        key = vm.envUint("PRIVATE_KEY");
+        string memory defaultTarget = block.chainid == BNB_TESTNET ? "atlas" : "both";
+        bytes32 target = keccak256(bytes(vm.envOr("COIN_M_SEED_TARGET", defaultTarget)));
+        if (target == keccak256("both") || target == keccak256("perp")) {
+            perp = vm.envAddress("PERPDEX_ADDRESS");
+            require(perp != address(0), "PERPDEX_ADDRESS is zero");
+        }
+        if (target == keccak256("both") || target == keccak256("atlas")) {
+            atlas = vm.envAddress("PERPDEX_ATLAS_ADDRESS");
+            require(atlas != address(0), "PERPDEX_ATLAS_ADDRESS is zero");
+        }
+        require(perp != address(0) || atlas != address(0), "Select both, perp, or atlas");
+    }
 
+    function _asset(string memory symbol, bool perp, bool atlas) internal view virtual returns (Asset memory asset) {
+        string memory prefix = string.concat("COIN_M_", symbol, "_");
+        string memory tokenAddress = vm.envOr(string.concat(prefix, "TOKEN"), string(""));
+        if (bytes(tokenAddress).length == 0) return asset;
+        asset.token = vm.parseAddress(tokenAddress);
+        require(asset.token != address(0), "Zero collateral token");
+        asset.enabled = vm.envOr(string.concat(prefix, "ENABLED"), true);
+        if (perp) {
+            asset.pythFeed = vm.envBytes32(string.concat(prefix, "PYTH_FEED_ID"));
+            require(asset.pythFeed != bytes32(0), "Empty Pyth feed");
+        }
+        if (atlas) {
+            bytes memory feed = vm.envBytes(string.concat(prefix, "ATLAS_FEED_ID"));
+            require(feed.length == 4 && bytes4(feed) != bytes4(0), "Invalid Atlas feed");
+            asset.atlasFeed = bytes32(bytes4(feed));
+        }
+    }
+
+    function run() external {
+        (uint256 key, address perpTarget, address atlasTarget) = _targets();
+        bool perp = perpTarget != address(0);
+        bool atlas = atlasTarget != address(0);
         CoinMarginVault perpVault;
         CoinMarginVault atlasVault;
-        if (perp) perpVault = _vault(vm.envAddress("PERPDEX_ADDRESS"), vm.addr(key));
-        if (atlas) atlasVault = _vault(vm.envAddress("PERPDEX_ATLAS_ADDRESS"), vm.addr(key));
+        if (perp) perpVault = _vault(perpTarget, vm.addr(key));
+        if (atlas) atlasVault = _vault(atlasTarget, vm.addr(key));
         require(!perp || !atlas || perpVault != atlasVault, "Targets must be different");
 
+        bool bnbAtlas = atlas && block.chainid == BNB_TESTNET;
         string[5] memory symbols = [string("WBTC"), "WETH", "AAPLX", "NVDAX", "TSLAX"];
-        Asset[5] memory assets;
+        if (bnbAtlas) {
+            symbols = [string("BTCB"), "WETH", "NVDAON", "AAPLON", "TSLAON"];
+            _checkBnbTestnetPerp(PerpDexAtlas(address(atlasVault.dex())));
+        }
+        Asset[] memory assets = new Asset[](bnbAtlas ? 6 : 5);
         bool configured;
-        for (uint256 i = 0; i < symbols.length; i++) {
-            string memory prefix = string.concat("COIN_M_", symbols[i], "_");
-            string memory tokenAddress = vm.envOr(string.concat(prefix, "TOKEN"), string(""));
-            if (bytes(tokenAddress).length == 0) continue;
-            address token = vm.parseAddress(tokenAddress);
+        for (uint256 i = 0; i < assets.length; i++) {
+            string memory symbol = i < symbols.length ? symbols[i] : "WBNB";
+            assets[i] = _asset(symbol, perp, atlas);
+            address token = assets[i].token;
+            if (token == address(0)) continue;
             require(token.code.length > 0, "Collateral token has no code on this chain");
             for (uint256 j = 0; j < i; j++) {
                 require(token != assets[j].token, "Duplicate collateral token");
             }
-            assets[i].token = token;
-            assets[i].enabled = vm.envOr(string.concat(prefix, "ENABLED"), true);
-            if (perp) {
-                assets[i].pythFeed = vm.envBytes32(string.concat(prefix, "PYTH_FEED_ID"));
-                require(assets[i].pythFeed != bytes32(0), "Empty Pyth feed");
-            }
-            if (atlas) {
-                bytes memory feed = vm.envBytes(string.concat(prefix, "ATLAS_FEED_ID"));
-                require(feed.length == 4 && bytes4(feed) != bytes4(0), "Invalid Atlas feed");
-                assets[i].atlasFeed = bytes32(bytes4(feed));
-            }
+            if (bnbAtlas) _checkBnbCollateral(atlasVault, assets[i], i);
             configured = true;
         }
         require(configured, "Set at least one COIN_M token address");
@@ -66,6 +93,17 @@ contract ConfigureCoinMargin is Script {
             if (atlas) _configure(atlasVault, asset.token, asset.atlasFeed, asset.enabled);
         }
         vm.stopBroadcast();
+    }
+
+    function _checkBnbCollateral(CoinMarginVault vault, Asset memory asset, uint256 index) private view {
+        string[6] memory markets = [string("BTC_USD"), "ETH_USD", "NVDA_USD", "AAPL_USD", "TSLA_USD", "BNB_USD"];
+        PerpDexAtlas dex = PerpDexAtlas(address(vault.dex()));
+        require(IERC20Metadata(asset.token).decimals() == 18, "Coin-M token must have 18 decimals");
+        require(dex.pairInfo(markets[index]).atlasFeedId == bytes4(asset.atlasFeed), "Coin-M market feed mismatch");
+        (bytes32 feed, uint8 decimals, bool enabled) = vault.collateral(asset.token);
+        if (feed != bytes32(0)) {
+            require(feed == asset.atlasFeed && decimals == 18 && enabled == asset.enabled, "Coin-M config mismatch");
+        }
     }
 
     function _vault(address target, address signer) private view returns (CoinMarginVault vault) {

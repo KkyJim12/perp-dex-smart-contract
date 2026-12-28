@@ -795,7 +795,7 @@ contract PerpDex {
         _openPosition(pairs, order, priceUpdateData);
     }
 
-    /// @notice Open with deposited Coin-M collateral using oracle data for the market and collateral.
+    /// @notice Open with free Coin-M collateral and pull any shortfall from the caller's wallet.
     function openPositionWithCollateral(string calldata pairs, CoinMarginVault.Order calldata order, bytes[] calldata priceUpdateData)
         external
         payable
@@ -864,6 +864,8 @@ contract PerpDex {
             }
             id = _nextPositionId();
             margin = coinMarginVault.lockCollateral(id, msg.sender, order, toUint(quote.price), quote.expo, info.maxTP);
+            // A token callback must not consume this position ID through a nested USD-M open.
+            require(id == _nextPositionId());
             _trackUser(msg.sender);
         }
 

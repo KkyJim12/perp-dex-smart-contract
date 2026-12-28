@@ -6,7 +6,7 @@ cd "$SCRIPT_DIR/../.."
 usage() {
     echo "Usage: bash script/deploy/seed-atlas-pairs.sh [environment-file] [all|perp|option|prediction] [--dry-run|--broadcast] [--resume]"
     echo "Default: simulate all three Atlas vaults; .env can override Atlas feed IDs."
-    echo "Perp/prediction seed 8 crypto and 7 stocks using the user's private feeds; options seed BTC/ETH/SOL."
+    echo "Perp/prediction seed 8 crypto and 7 BNB Chain token markets using public Atlas feeds. Options seed BTC/ETH/SOL."
     echo "Use --broadcast to send transactions; use --broadcast --resume for an interrupted saved broadcast."
 }
 ENV_FILE=.env

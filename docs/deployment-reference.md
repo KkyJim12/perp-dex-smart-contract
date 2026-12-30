@@ -55,6 +55,9 @@ archive an unfinished broadcast and deploy new contracts. Previously deployed
 contracts remain on-chain. Save confirmed addresses from
 `broadcast/DeployAtlas.s.sol/<CHAIN_ID>/run-latest.json` into the six Atlas
 address variables in `.env`. Save the new MockUSDC address as `USDC_ADDRESS`.
+With `USE_MOCK_WBNB=true`, also save the confirmed MockWBNB address as
+`COIN_M_WBNB_TOKEN`. The token starts with zero supply. Follow the
+[BNB Coin-M steps](perpdex-atlas.md#bnb-smart-chain) after saving the addresses.
 Obtain prediction's LP address with `shareToken()` on the confirmed
 vault. The runner does not modify `.env`.
 

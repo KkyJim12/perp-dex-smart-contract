@@ -58,6 +58,7 @@ contract BnbTestnetConfigTest is Test {
         for (uint256 i; i < symbols.length; ++i) {
             tokens[i] = makeAddr(symbols[i]);
             vm.mockCall(tokens[i], abi.encodeWithSignature("decimals()"), abi.encode(uint8(18)));
+            vm.mockCall(tokens[i], abi.encodeWithSignature("symbol()"), abi.encode(symbols[i]));
             collateral.setToken(symbols[i], tokens[i], feeds[i]);
         }
     }
@@ -106,6 +107,7 @@ contract BnbTestnetConfigTest is Test {
 
         address wbnb = makeAddr("WBNB");
         vm.mockCall(wbnb, abi.encodeWithSignature("decimals()"), abi.encode(uint8(18)));
+        vm.mockCall(wbnb, abi.encodeWithSignature("symbol()"), abi.encode("WBNB"));
         wbnbOnly.setToken("WBNB", wbnb, feeds[0]);
         vm.expectRevert("Coin-M market feed mismatch");
         wbnbOnly.run();
@@ -115,6 +117,7 @@ contract BnbTestnetConfigTest is Test {
         wbnbOnly.run();
         (bytes32 feed, uint8 decimals, bool enabled) = vault.collateral(wbnb);
         assertEq(feed, bytes32(dex.pairInfo("BNB_USD").atlasFeedId));
+        assertEq(vault.lpToken(wbnb).symbol(), "ppWBNB");
         assertEq(decimals, 18);
         assertTrue(enabled);
         for (uint256 i; i < tokens.length; ++i) {

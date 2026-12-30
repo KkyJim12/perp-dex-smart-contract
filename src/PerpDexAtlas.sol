@@ -719,7 +719,7 @@ contract PerpDexAtlas is PullOracleConsumerStandard {
         _openPosition(pairs, order);
     }
 
-    /// @notice Open with free Coin-M collateral and pull any shortfall from the caller's wallet.
+    /// @notice Open with the full Coin-M margin transferred from the caller's wallet by the vault.
     function openPositionWithCollateral(string calldata pairs, CoinMarginVault.Order calldata order)
         external
         whenTradingActive

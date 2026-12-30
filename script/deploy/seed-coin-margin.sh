@@ -3,7 +3,7 @@ set -euo pipefail
 
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
     echo "Usage: bash script/deploy/seed-coin-margin.sh [environment-file] [both|perp|atlas] [--dry-run|--broadcast]"
-    echo "Defaults to .env and a simulation. Uses atlas on BNB testnet and both contracts elsewhere."
+    echo "Defaults to .env and a simulation. Uses atlas on BNB chains 56 and 97 and both contracts elsewhere."
     exit 0
 fi
 
@@ -27,9 +27,10 @@ source <(tr -d '\r' < "$ENV_FILE")
 set +a
 if [[ -z "$TARGET" ]]; then
     TARGET=both
-    if [[ "${CHAIN_ID:-}" == 97 ]]; then TARGET=atlas; fi
+    if [[ "${CHAIN_ID:-}" == 56 || "${CHAIN_ID:-}" == 97 ]]; then TARGET=atlas; fi
 fi
 export COIN_M_SEED_TARGET="$TARGET"
+export USE_MOCK_WBNB="${USE_MOCK_WBNB:-false}"
 
 : "${PRIVATE_KEY:?PRIVATE_KEY is required}"
 : "${RPC_URL:?RPC_URL is required}"

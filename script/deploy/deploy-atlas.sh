@@ -7,6 +7,7 @@ cd "$SCRIPT_DIR/../.."
 usage() {
     echo "Usage: bash script/deploy/deploy-atlas.sh [environment-file] [--dry-run|--broadcast] [--resume|--start-fresh]"
     echo "  Each new deployment creates MockUSDC, three Atlas vaults and fresh LP tokens."
+    echo "  USE_MOCK_WBNB=true also creates unbacked Coin-M test collateral."
     echo "  Default: simulate without sending transactions."
     echo "  BNB testnet defaults to 0.2 Gwei for new transactions. Override with ETH_GAS_PRICE."
     echo "  --broadcast    Send deployment transactions to the configured network."
@@ -69,6 +70,7 @@ done
 export ATLAS_SIGNER="${ATLAS_SIGNER:-0x59eD4701224fD9e2a85Ef2946c2ab828C1dDC600}"
 export ATLAS_MAX_PRICE_AGE="${ATLAS_MAX_PRICE_AGE:-5}"
 export PREDICTION_FEE_BPS="${PREDICTION_FEE_BPS:-300}"
+export USE_MOCK_WBNB="${USE_MOCK_WBNB:-false}"
 
 # Git Bash may not inherit the Foundry PATH entry from PowerShell or another shell.
 # Keep tools already on PATH preferred, and look in standard installation locations.
@@ -107,6 +109,9 @@ if [[ "$RECOVERY_MODE" == "--resume" ]]; then
     echo "Collateral: continuing the saved deployment with its original token"
 else
     echo "Collateral: fresh MockUSDC (ignores DEPLOY_MOCK_USDC and USDC_ADDRESS)"
+    if [[ "${USE_MOCK_WBNB:-false}" == true ]]; then
+        echo "Coin-M: fresh MockWBNB (unbacked test token, no BNB redemption)"
+    fi
 fi
 echo "Atlas signer: $ATLAS_SIGNER"
 echo "Perp price age: $ATLAS_MAX_PRICE_AGE seconds; prediction fee: $PREDICTION_FEE_BPS bps"
@@ -144,6 +149,9 @@ fi
 if [[ "$RUN_MODE" == "--broadcast" ]]; then
     echo "Deployment confirmed. Save the Atlas addresses from broadcast/DeployAtlas.s.sol/$CHAIN_ID/run-latest.json."
     echo "Save the confirmed collateral address as USDC_ADDRESS in $ENV_FILE."
+    if [[ "${USE_MOCK_WBNB:-false}" == true ]]; then
+        echo "Save the confirmed MockWBNB address as COIN_M_WBNB_TOKEN in $ENV_FILE before seeding Coin-M."
+    fi
     echo "On resume, use saved receipts rather than addresses from another simulation."
     echo "Read shareToken() on the confirmed PredictionMarketAMMAtlas for ATLAS_PMUSDC_ADDRESS."
     echo "After saving addresses, verify with: bash script/deploy/verify-atlas.sh $ENV_FILE"

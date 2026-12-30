@@ -4,6 +4,7 @@ pragma solidity ^0.8.20;
 import {Script} from "forge-std/Script.sol";
 import {console2} from "forge-std/console2.sol";
 import {MockUSDC} from "../src/MockUSDC.sol";
+import {MockWBNB} from "../src/MockWBNB.sol";
 import {PerpDexAtlas} from "../src/PerpDexAtlas.sol";
 import {OptionAMMAtlas} from "../src/OptionAMMAtlas.sol";
 import {PredictionMarketAMMAtlas} from "../src/PredictionMarketAMMAtlas.sol";
@@ -17,6 +18,7 @@ contract DeployAtlas is Script {
         address signer;
         uint256 maxPriceAge;
         uint256 predictionFeeBps;
+        bool useMockWbnb;
     }
 
     struct Deployment {
@@ -27,6 +29,7 @@ contract DeployAtlas is Script {
         address predictionShares;
         address prediction;
         address usdc;
+        address mockWbnb;
     }
 
     function run() external returns (Deployment memory deployed) {
@@ -47,6 +50,7 @@ contract DeployAtlas is Script {
         optionShares.setOptionAMM(address(option));
 
         PredictionMarketAMMAtlas prediction = new PredictionMarketAMMAtlas(usdc, config.signer, config.predictionFeeBps);
+        address mockWbnb = config.useMockWbnb ? address(new MockWBNB()) : address(0);
         vm.stopBroadcast();
 
         deployed = Deployment({
@@ -56,11 +60,13 @@ contract DeployAtlas is Script {
             option: address(option),
             predictionShares: address(prediction.shareToken()),
             prediction: address(prediction),
-            usdc: usdc
+            usdc: usdc,
+            mockWbnb: mockWbnb
         });
 
         console2.log("Atlas addresses (save only after successful broadcast confirmation):");
         console2.log("USDC_ADDRESS=%s", deployed.usdc);
+        if (config.useMockWbnb) console2.log("COIN_M_WBNB_TOKEN=%s", deployed.mockWbnb);
         console2.log("ATLAS_PPUSDC_ADDRESS=%s", deployed.perpShares);
         console2.log("PERPDEX_ATLAS_ADDRESS=%s", deployed.perp);
         console2.log("ATLAS_OPUSDC_ADDRESS=%s", deployed.optionShares);
@@ -75,5 +81,6 @@ contract DeployAtlas is Script {
         config.signer = vm.envOr("ATLAS_SIGNER", address(0x59eD4701224fD9e2a85Ef2946c2ab828C1dDC600));
         config.maxPriceAge = vm.envOr("ATLAS_MAX_PRICE_AGE", uint256(5));
         config.predictionFeeBps = vm.envOr("PREDICTION_FEE_BPS", uint256(300));
+        config.useMockWbnb = vm.envOr("USE_MOCK_WBNB", false);
     }
 }

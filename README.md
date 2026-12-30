@@ -13,6 +13,7 @@ vaults and receive LP tokens representing their shares.
 | [PredictionMarketAMMAtlas](src/PredictionMarketAMMAtlas.sol) | Binary Up/Down rounds with fixed winning payouts and automatic settlement | [pmUSDC](src/pmUSDC.sol) |
 | [AtlasMarketOracle](src/oracle/AtlasMarketOracle.sol) | Shared signature and price validation for Atlas prediction and option vaults | — |
 | [MockUSDC](src/MockUSDC.sol) | Six-decimal test collateral with owner minting and a one-time faucet per wallet | — |
+| [MockWBNB](src/MockWBNB.sol) | Owner-minted, 18-decimal Coin-M test collateral (`mWBNB`) | — |
 
 The perpetual and prediction vaults have independent liquidity, accounting, and
 LP token supplies. Deployment scripts create fresh LP tokens for each vault.
@@ -52,8 +53,11 @@ value at entry. Payouts and fees convert back using that entry ratio, so the
 USD value of the tokens received can change with the collateral price.
 
 1. Set the target DEX addresses and the token addresses and feed IDs in
-   `.env`. On [BNB Smart Chain Testnet](docs/perpdex-atlas.md#bnb-smart-chain-testnet),
-   [.env.example](.env.example) configures only WBNB for Atlas Coin-M.
+   `.env`. On [BNB Smart Chain](docs/perpdex-atlas.md#bnb-smart-chain),
+   [.env.example](.env.example) selects MockWBNB for Atlas Coin-M.
+   With `USE_MOCK_WBNB=true`, save the combined deployment's confirmed
+   MockWBNB address as `COIN_M_WBNB_TOKEN`. This token has no BNB backing
+   or redemption. Use it only for testing.
    Seed the perpetual markets first so the seeder can check the BNB/USD feed.
    Other networks support WBTC, WETH, AAPLX, NVDAX and TSLAX as optional
    entries. Use the USD feed for the actual collateral token, including any
@@ -61,23 +65,20 @@ USD value of the tokens received can change with the collateral price.
    IDs are `bytes4`. Set `COIN_M_<SYMBOL>_ENABLED=false` to seed an asset
    with deposits and new positions disabled.
 2. Simulate with `bash script/deploy/seed-coin-margin.sh .env`. The default
-   is Atlas on chain 97 and both vaults on other networks. Use
+   is Atlas on chains 56 and 97 and both vaults on other networks. Use
    `perp` or `atlas` to target one DEX. Add `--broadcast` as the last
    argument to register the assets using the DEX owner's key.
    For Atlas only, run `bash script/deploy/seed-atlas-coin-margin.sh .env`.
    This uses `PERPDEX_ATLAS_ADDRESS` and each configured token's Atlas feed ID.
-3. For each enabled token, the DEX owner approves the Coin-M vault and calls
-   `fundLiquidity(token, amount)` to fund potential trader profits. The
-   vault reserves each position's maximum token profit at opening. The owner
-   can withdraw available liquidity and platform fees separately.
+3. Anyone can approve the **vault** and call `depositLiquidity(token, assets, minShares)`
+   for an enabled token. The vault mints [LP shares](src/CoinMarginLP.sol) to
+   the depositor. See [pool accounting](#coin-m-pool-accounting) below.
 4. Traders call `openPositionWithCollateral(pair, order, ...)` on the DEX.
-   The vault uses free collateral first, including previous payouts. If it
-   needs more, approve the **vault** for the difference before opening.
-   The vault pulls that amount from the caller's wallet in the open transaction.
+   Approve the **vault** for the full order amount before fetching prices.
+   The vault transfers the full margin from the caller's wallet at opening.
    An unsuccessful open rolls back the transfer. A separate approval remains
-   in effect. Calling `depositCollateral` ahead of time is optional.
-   The vault emits `CollateralDeposited` for any wallet transfer followed by
-   `CollateralLocked` for the full order amount.
+   in effect. There is no standalone trader deposit. The vault emits
+   `CollateralDeposited` followed by `CollateralLocked` for the same amount.
    The order contains `token`, `amount`, `minUsdMargin`, `leverage`, `isLong`,
    `takeProfit` and `stopLoss`. Amounts use token base units.
    `minUsdMargin` uses six-decimal USD units and sets the minimum acceptable
@@ -90,7 +91,8 @@ USD value of the tokens received can change with the collateral price.
    market's oracle feed. `ClosePosition` and the DEX position getter report
    six-decimal USD amounts. `CollateralSettled` and the Coin-M vault's
    `positions` getter report token amounts. Traders can redeem settled
-   balances with `withdrawCollateral(token, amount)`.
+   balances with `withdrawCollateral(token, amount)`. Unclaimed payouts
+   cannot fund a new position.
 
 Use fixed-balance tokens that transfer the exact requested amount and permit
 the vault and participants to send and receive the token. Coin-M liquidity
@@ -98,10 +100,36 @@ and fees stay in the collateral token. The DEX's LP shares, available pair
 liquidity and drawdown metrics measure the USDC pool, while open interest
 includes both position types. Disabling a collateral token blocks deposits
 and new positions. Existing positions can settle and traders can withdraw.
-Wallet funding requires a new DEX deployment with its own vault. Check
-`supportsWalletFunding()` on that vault before offering wallet funding.
-Older vaults still require deposits. Balances and open positions remain with
-their original deployments.
+
+### Coin-M pool accounting
+
+Each vault creates a separate ERC-20 on registration. Resolve `lpToken(token)`
+by chain, DEX and asset address. Shares use the asset's decimals and prefix
+its symbol with `pp`. WBNB gives `ppWBNB`. Unbacked MockWBNB gives `ppmWBNB`.
+
+- The first deposit mints one share per asset unit. Subsequent deposits mint
+  `floor(assets * supply / totalLiquidity)`. Redemptions return
+  `floor(shares * totalLiquidity / supply)`. Both reject zero output. Use
+  `previewDeposit` and `previewRedeem` to set minimum outputs.
+- `totalLiquidity` includes available and reserved funds. It excludes margin,
+  claimable payouts, platform fees and direct transfers. Share prices reflect
+  settled profit and loss. Open positions are not marked to market, so entry
+  and exit timing around settlements can change which LPs bear gains and losses.
+- The depositing wallet can transfer or redeem shares starting the next block.
+  Use `redeemLiquidity(token, shares, minAssets)` to burn the caller's shares.
+  The payout must fit within `availableLiquidity`, even when an asset is disabled.
+  Only the owner can configure collateral or claim platform fees.
+- Reconfiguring a live pool preserves its LP token. After a complete loss with
+  outstanding shares, the owner can re-enable the asset with `configureCollateral`
+  to start a fresh token. Old shares have no claim on new capital.
+- `LiquidityDeposited` and `LiquidityRedeemed` include provider, assets and shares.
+  The same operations emit `LiquidityFunded` and `LiquidityWithdrawn` for historical
+  liquidity charts. Use one event family per calculation.
+
+This version requires a new DEX and its immutable vault. Update addresses,
+deployment blocks and ABIs together. Legacy vaults may require prepaid margin
+or use wallet top-ups. `supportsWalletFunding()` alone cannot distinguish them.
+Existing balances and positions remain with the original deployment.
 
 ## Prediction rounds
 
@@ -204,7 +232,7 @@ forge --version
 ```
 
 Create a local `.env` using [.env.example](.env.example). It targets
-[BNB Smart Chain Testnet](docs/perpdex-atlas.md#bnb-smart-chain-testnet)
+[BNB Smart Chain mainnet (56)](docs/perpdex-atlas.md#bnb-smart-chain)
 by default. Replace the network and collateral settings together when
 switching chains.
 
@@ -290,6 +318,7 @@ Save addresses from confirmed receipts:
 | Environment variable | Address |
 | --- | --- |
 | `USDC_ADDRESS` | Fresh MockUSDC shared by the three Atlas vaults |
+| `COIN_M_WBNB_TOKEN` | Fresh MockWBNB when `USE_MOCK_WBNB=true` |
 | `PERPDEX_ATLAS_ADDRESS` | Perpetual vault |
 | `ATLAS_PPUSDC_ADDRESS` | Its fresh `ppUSDC` token |
 | `PREDICTION_MARKET_AMM_ATLAS_ADDRESS` | Prediction vault |

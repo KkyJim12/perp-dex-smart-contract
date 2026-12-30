@@ -35,8 +35,9 @@ output="$(bash "$runner" "$fixture" --dry-run)"
 [[ "$output" == *"Collateral: fresh MockUSDC"* && "$output" == *"Simulated Atlas"* ]]
 
 EXPECTED_PRICE=300000000 ETH_GAS_PRICE=300000000 bash "$runner" "$fixture" --dry-run >/dev/null
-printf '%s\n' CHAIN_ID=56 >> "$fixture"
-bash "$runner" "$fixture" --dry-run >/dev/null
+printf '%s\n' CHAIN_ID=56 USE_MOCK_WBNB=true >> "$fixture"
+output="$(bash "$runner" "$fixture" --dry-run)"
+[[ "$output" == *"Coin-M: fresh MockWBNB"* ]]
 printf '%s\n' CHAIN_ID=8453 USDC_ADDRESS=0x0000000000000000000000000000000000000001 >> "$fixture"
 output="$(bash "$runner" "$fixture")"
 [[ "$output" == *"Collateral: fresh MockUSDC"* && "$output" == *"Simulated Atlas"* ]]

@@ -77,12 +77,13 @@ rejected. For USDC positions, fund the pool through `depositLP` after
 configuring pairs. For ERC-20 collateral, follow the
 [Coin-M setup and order flow](../README.md#coin-m-collateral).
 
-## BNB Smart Chain Testnet
+## BNB Smart Chain
 
-[.env.example](../.env.example) targets chain `97` at
-`https://bsc-testnet-dataseed.bnbchain.org`. Use [BscScan Testnet](https://testnet.bscscan.com)
-to inspect confirmed deployments. Set `PERPDEX_ATLAS_ADDRESS` to the chain 97
-vault. Both seeders compare its `atlasSigner()` and `maxPriceAge()` with
+[.env.example](../.env.example) targets [BNB Smart Chain mainnet](https://docs.bnbchain.org/bnb-smart-chain/developers/json_rpc/json-rpc-endpoint/)
+at `https://bsc-dataseed.bnbchain.org` (chain 56). Broadcasts spend real BNB.
+Save the confirmed vault as `PERPDEX_ATLAS_ADDRESS` and the combined deployment's
+MockWBNB as `COIN_M_WBNB_TOKEN`. On both mainnet and testnet (97), the pair and
+collateral seeders compare the vault's `atlasSigner()` and `maxPriceAge()` with
 `ATLAS_SIGNER` and `ATLAS_MAX_PRICE_AGE` and check that USDC has six decimals.
 
 Run the pair simulation first. After checking it, repeat with `--broadcast`
@@ -94,7 +95,8 @@ bash script/deploy/seed-atlas-pairs.sh .env perp --dry-run
 bash script/deploy/seed-atlas-coin-margin.sh .env --dry-run
 ```
 
-The backend's raw `maxOIPercentage` values become relative `liquidityRatio`
+Mainnet keeps the standard weights in `AtlasInitialPairConfig.sol`. On testnet
+only, the backend's raw `maxOIPercentage` values become relative `liquidityRatio`
 weights. The contract uses their sum of 17,200 as the denominator. For example,
 BTC receives 2,000 / 17,200 of the USDC pool's profit budget. With `maxTP = 5e18`,
 the per-side open margin limit is that budget divided by 10. There is no
@@ -109,7 +111,11 @@ independent percentage cap on leveraged open interest. All pairs start at 2x.
 | DOGE, XRP, ZEC | 500 | 250x | 500,000 |
 | AAPL, MSFT, AMZN, GOOGL, META, NVDA, TSLA | 1,500 | 100x | 50,000 |
 
-The default Coin-M collateral is WBNB only. The seeder checks that WBNB has
+The default Coin-M collateral is MockWBNB. With `USE_MOCK_WBNB=true`, the seeder
+requires a deployed token matching the local MockWBNB runtime bytecode.
+Only the token owner can call `ownerMint(recipient, amount)`, where `1e18`
+units equal one mWBNB. The token has no native BNB backing or redemption.
+The seeder checks that the WBNB entry has
 18 decimals and that its Atlas feed matches the registered BNB_USD market.
 It stores `bytes32(bytes4(feedId))` in the vault. Earlier environment files
 can still specify BTCB, WETH, NVDAON, AAPLON and TSLAON. Omitting a token
@@ -117,7 +123,7 @@ leaves any existing on-chain registration unchanged.
 
 | Collateral | Perpetual market | Atlas feed |
 | --- | --- | --- |
-| WBNB | BNB_USD | `0x00000279` (BNB/USD) |
+| MockWBNB (mWBNB) | BNB_USD | `0x00000279` (BNB/USD) |
 
 ## Transaction API
 

@@ -102,18 +102,20 @@ contract CoinMarginTest is AtlasSignedTest {
         assertEq(vault.balances(address(stock), trader), 0);
     }
 
-    function testPythLiquidationReleasesReservesEvenAfterOwnerWithdrawsFreeLiquidity() public {
+    function testPythLiquidationReleasesReservesAfterLPWithdrawsFreeLiquidity() public {
         bytes32 id = _openPyth();
         CoinMarginVault vault = perp.coinMarginVault();
         vm.expectRevert(CoinMarginVault.InsufficientLiquidity.selector);
-        vault.withdrawLiquidity(address(stock), 8e6 + 1);
-        vault.withdrawLiquidity(address(stock), 8e6);
+        vault.redeemLiquidity(address(stock), 8e6 + 1, 0);
+        vault.redeemLiquidity(address(stock), 8e6, 8e6);
 
         vm.warp(block.timestamp + 1);
         vm.deal(address(this), 1 ether);
         perp.liquidate{value: 1}(trader, id, _pythMarket(44_000e8));
         assertEq(vault.balances(address(stock), trader), 0);
         assertEq(vault.availableLiquidity(address(stock)), 3e6);
+        assertEq(vault.reservedLiquidity(address(stock)), 0);
+        assertEq(vault.previewRedeem(address(stock), 2e6), 3e6);
         assertEq(perp.positionWorstCaseProfit(id), 0);
         assertEq(perp.vaultTotalProfit(), 0);
     }
@@ -162,16 +164,13 @@ contract CoinMarginTest is AtlasSignedTest {
         assertEq(atlas.getPoolValue(), 0);
     }
 
-    function testAtlasUsesFreeBalanceAndPullsOnlyShortfall() public {
+    function testAtlasPullsFullOrderFromWallet() public {
         CoinMarginVault vault = atlas.coinMarginVault();
-        vm.prank(trader);
-        vault.depositCollateral(address(weth), 0.04e18);
-        assertEq(weth.allowance(trader, address(vault)), 0.06e18);
 
         bytes memory callData = abi.encodeCall(atlas.openPositionWithCollateral, (PAIR, _order(address(weth), 0.1e18)));
         bytes memory prices = _atlasPrices(block.timestamp);
         vm.expectEmit(true, true, false, true, address(vault));
-        emit CollateralDeposited(address(weth), trader, 0.06e18);
+        emit CollateralDeposited(address(weth), trader, 0.1e18);
         vm.expectEmit(false, true, true, true, address(vault));
         emit CollateralLocked(bytes32(0), address(weth), trader, 0.1e18, 200e6);
         _execute(address(atlas), trader, callData, prices);
@@ -181,14 +180,26 @@ contract CoinMarginTest is AtlasSignedTest {
         assertEq(vault.availableLiquidity(address(weth)), 1.8e18);
     }
 
-    function testPythReusesSettledCollateralWithoutWalletAllowance() public {
+    function testPythRequiresFullWalletAllowanceEvenWithSettledPayout() public {
         _openPyth();
         perp.closeAllPositions();
         CoinMarginVault vault = perp.coinMarginVault();
         assertEq(stock.allowance(trader, address(vault)), 0);
-        _openPyth();
-        assertEq(vault.balances(address(stock), trader), 0);
+        stock.mint(trader, 1e6);
+        bytes[] memory updates = _pythMarket(50_000e8);
+        vm.expectRevert(
+            abi.encodeWithSignature("ERC20InsufficientAllowance(address,uint256,uint256)", address(vault), 0, 1e6)
+        );
+        vm.prank(trader);
+        perp.openPositionWithCollateral{value: 1}(PAIR, _order(address(stock), 1e6), updates);
+        assertEq(vault.balances(address(stock), trader), 1e6);
         assertEq(stock.balanceOf(address(vault)), 11e6);
+        vm.prank(trader);
+        stock.approve(address(vault), 1e6);
+        _openPyth();
+        assertEq(stock.balanceOf(trader), 0);
+        assertEq(vault.balances(address(stock), trader), 1e6);
+        assertEq(stock.balanceOf(address(vault)), 12e6);
     }
 
     function testAtlasMissingApprovalLeavesVaultUntouched() public {
@@ -249,7 +260,8 @@ contract CoinMarginTest is AtlasSignedTest {
     }
 
     function testSeedRegistersCryptoAndStockOnBothVaultsAndCanBeRerun() public {
-        uint256 ownerKey = 0x1234;
+        // Parallel deployment fixtures also set the process-wide PRIVATE_KEY to 1.
+        uint256 ownerKey = 1;
         address owner = vm.addr(ownerKey);
         ppUSDC shares = new ppUSDC();
         bytes memory pythArgs = abi.encode(usdc, pyth, shares);
@@ -306,7 +318,8 @@ contract CoinMarginTest is AtlasSignedTest {
         vault.configureCollateral(address(token), feed, true);
         token.mint(address(this), lp);
         token.approve(address(vault), lp);
-        vault.fundLiquidity(address(token), lp);
+        vault.depositLiquidity(address(token), lp, lp);
+        vm.roll(block.number + 1);
         token.mint(trader, margin);
         vm.prank(trader);
         token.approve(address(vault), margin);

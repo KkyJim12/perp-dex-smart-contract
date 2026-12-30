@@ -4,6 +4,7 @@ pragma solidity ^0.8.20;
 import {IERC20Metadata} from "lib/openzeppelin-contracts/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {AtlasSeedConfig} from "./AtlasSeedConfig.sol";
 import {CoinMarginVault} from "../src/CoinMarginVault.sol";
+import {MockWBNB} from "../src/MockWBNB.sol";
 import {PerpDexAtlas} from "../src/PerpDexAtlas.sol";
 
 interface ICoinMarginTarget {
@@ -22,7 +23,7 @@ contract ConfigureCoinMargin is AtlasSeedConfig {
 
     function _targets() internal view virtual returns (uint256 key, address perp, address atlas) {
         key = vm.envUint("PRIVATE_KEY");
-        string memory defaultTarget = block.chainid == BNB_TESTNET ? "atlas" : "both";
+        string memory defaultTarget = _isBnbChain() ? "atlas" : "both";
         bytes32 target = keccak256(bytes(vm.envOr("COIN_M_SEED_TARGET", defaultTarget)));
         if (target == keccak256("both") || target == keccak256("perp")) {
             perp = vm.envAddress("PERPDEX_ADDRESS");
@@ -38,9 +39,14 @@ contract ConfigureCoinMargin is AtlasSeedConfig {
     function _asset(string memory symbol, bool perp, bool atlas) internal view virtual returns (Asset memory asset) {
         string memory prefix = string.concat("COIN_M_", symbol, "_");
         string memory tokenAddress = vm.envOr(string.concat(prefix, "TOKEN"), string(""));
-        if (bytes(tokenAddress).length == 0) return asset;
+        bool mockWbnb = keccak256(bytes(symbol)) == keccak256("WBNB") && vm.envOr("USE_MOCK_WBNB", false);
+        if (bytes(tokenAddress).length == 0) {
+            require(!mockWbnb, "Set COIN_M_WBNB_TOKEN to deployed MockWBNB");
+            return asset;
+        }
         asset.token = vm.parseAddress(tokenAddress);
         require(asset.token != address(0), "Zero collateral token");
+        if (mockWbnb) require(asset.token.codehash == keccak256(type(MockWBNB).runtimeCode), "Expected MockWBNB");
         asset.enabled = vm.envOr(string.concat(prefix, "ENABLED"), true);
         if (perp) {
             asset.pythFeed = vm.envBytes32(string.concat(prefix, "PYTH_FEED_ID"));
@@ -63,11 +69,11 @@ contract ConfigureCoinMargin is AtlasSeedConfig {
         if (atlas) atlasVault = _vault(atlasTarget, vm.addr(key));
         require(!perp || !atlas || perpVault != atlasVault, "Targets must be different");
 
-        bool bnbAtlas = atlas && block.chainid == BNB_TESTNET;
+        bool bnbAtlas = atlas && _isBnbChain();
         string[5] memory symbols = [string("WBTC"), "WETH", "AAPLX", "NVDAX", "TSLAX"];
         if (bnbAtlas) {
             symbols = [string("BTCB"), "WETH", "NVDAON", "AAPLON", "TSLAON"];
-            _checkBnbTestnetPerp(PerpDexAtlas(address(atlasVault.dex())));
+            _checkBnbPerp(PerpDexAtlas(address(atlasVault.dex())));
         }
         Asset[] memory assets = new Asset[](bnbAtlas ? 6 : 5);
         bool configured;

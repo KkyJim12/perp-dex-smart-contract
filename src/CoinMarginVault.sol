@@ -6,13 +6,14 @@ import {IERC20Metadata} from "lib/openzeppelin-contracts/contracts/token/ERC20/e
 import {SafeERC20} from "lib/openzeppelin-contracts/contracts/token/ERC20/utils/SafeERC20.sol";
 import {Math} from "lib/openzeppelin-contracts/contracts/utils/math/Math.sol";
 import {ReentrancyGuard} from "lib/openzeppelin-contracts/contracts/utils/ReentrancyGuard.sol";
+import {CoinMarginLP} from "./CoinMarginLP.sol";
 
 interface ICoinMarginDex {
     function owner() external view returns (address);
     function usdc() external view returns (address);
 }
 
-/// @notice Holds Coin-M trader balances and owner-funded liquidity for one PerpDex.
+/// @notice Holds wallet-funded Coin-M positions, claimable payouts and per-token LP pools for one PerpDex.
 contract CoinMarginVault is ReentrancyGuard {
     using SafeERC20 for IERC20;
 
@@ -43,7 +44,9 @@ contract CoinMarginVault is ReentrancyGuard {
     bool public constant supportsWalletFunding = true;
     bool private immutable atlas;
     mapping(address => Collateral) public collateral;
-    mapping(address => mapping(address => uint256)) public balances; // token => trader => amount
+    mapping(address => mapping(address => uint256)) public balances; // token => trader => claimable payout
+    mapping(address => CoinMarginLP) public lpToken;
+    mapping(address => uint256) public reservedLiquidity;
     mapping(address => uint256) public availableLiquidity;
     mapping(address => uint256) public platformFees;
     mapping(bytes32 => CollateralPosition) public positions;
@@ -54,12 +57,16 @@ contract CoinMarginVault is ReentrancyGuard {
     error InsufficientBalance();
     error InsufficientLiquidity();
     error UnsupportedTransfer();
+    error Slippage();
 
     event CollateralConfigured(address indexed token, bytes32 indexed feedId, uint8 decimals, bool enabled);
     event CollateralDeposited(address indexed token, address indexed trader, uint256 amount);
     event CollateralWithdrawn(address indexed token, address indexed trader, uint256 amount);
     event LiquidityFunded(address indexed token, uint256 amount);
     event LiquidityWithdrawn(address indexed token, uint256 amount);
+    event PoolCreated(address indexed token, address indexed shares);
+    event LiquidityDeposited(address indexed token, address indexed provider, uint256 assets, uint256 shares);
+    event LiquidityRedeemed(address indexed token, address indexed provider, uint256 assets, uint256 shares);
     event PlatformFeesWithdrawn(address indexed token, uint256 amount);
     event CollateralLocked(
         bytes32 indexed positionId, address indexed token, address indexed trader, uint256 amount, uint256 usdMargin
@@ -84,22 +91,25 @@ contract CoinMarginVault is ReentrancyGuard {
     }
 
     /// @dev Atlas IDs are encoded as bytes32(bytes4(feedId)). Disabling only blocks deposits and new positions.
-    function configureCollateral(address token, bytes32 feedId, bool enabled) external onlyOwner {
+    function configureCollateral(address token, bytes32 feedId, bool enabled) external onlyOwner nonReentrant {
         if (token.code.length == 0 || token == dex.usdc() || feedId == bytes32(0)) revert InvalidCollateral();
         if (atlas && bytes32(bytes4(feedId)) != feedId) revert InvalidCollateral();
         uint8 decimals = IERC20Metadata(token).decimals();
         if (decimals > 36) revert InvalidCollateral();
+        CoinMarginLP shares = lpToken[token];
+        // A complete loss (possible with dust-sized fees) must not give old shares a claim on new capital.
+        if (address(shares) == address(0) || (enabled && totalLiquidity(token) == 0 && shares.totalSupply() != 0)) {
+            shares = new CoinMarginLP(token, IERC20Metadata(token).symbol(), decimals);
+            lpToken[token] = shares;
+            emit PoolCreated(token, address(shares));
+        } else if (shares.decimals() != decimals) {
+            revert InvalidCollateral();
+        }
         collateral[token] = Collateral(feedId, decimals, enabled);
         emit CollateralConfigured(token, feedId, decimals, enabled);
     }
 
-    function depositCollateral(address token, uint256 amount) external nonReentrant {
-        if (!collateral[token].enabled) revert InvalidCollateral();
-        _receive(token, msg.sender, amount);
-        balances[token][msg.sender] += amount;
-        emit CollateralDeposited(token, msg.sender, amount);
-    }
-
+    /// @notice Claim settled proceeds. Opening a position never spends this balance.
     function withdrawCollateral(address token, uint256 amount) external nonReentrant {
         if (amount > balances[token][msg.sender]) revert InsufficientBalance();
         balances[token][msg.sender] -= amount;
@@ -107,18 +117,57 @@ contract CoinMarginVault is ReentrancyGuard {
         emit CollateralWithdrawn(token, msg.sender, amount);
     }
 
-    function fundLiquidity(address token, uint256 amount) external onlyOwner nonReentrant {
-        if (!collateral[token].enabled) revert InvalidCollateral();
-        _receive(token, msg.sender, amount);
-        availableLiquidity[token] += amount;
-        emit LiquidityFunded(token, amount);
+    /// @notice Realized pool equity. Reservations remain LP assets until settlement.
+    function totalLiquidity(address token) public view returns (uint256) {
+        return availableLiquidity[token] + reservedLiquidity[token];
     }
 
-    function withdrawLiquidity(address token, uint256 amount) external onlyOwner nonReentrant {
-        if (amount > availableLiquidity[token]) revert InsufficientLiquidity();
-        availableLiquidity[token] -= amount;
-        _send(token, amount);
-        emit LiquidityWithdrawn(token, amount);
+    function previewDeposit(address token, uint256 assets) public view returns (uint256) {
+        CoinMarginLP lp = lpToken[token];
+        if (address(lp) == address(0)) revert InvalidCollateral();
+        uint256 supply = lp.totalSupply();
+        if (supply == 0) return assets;
+        uint256 equity = totalLiquidity(token);
+        return equity == 0 ? 0 : Math.mulDiv(assets, supply, equity);
+    }
+
+    function previewRedeem(address token, uint256 shares) public view returns (uint256) {
+        CoinMarginLP lp = lpToken[token];
+        if (address(lp) == address(0)) revert InvalidCollateral();
+        uint256 supply = lp.totalSupply();
+        return supply == 0 ? 0 : Math.mulDiv(shares, totalLiquidity(token), supply);
+    }
+
+    function depositLiquidity(address token, uint256 assets, uint256 minShares)
+        external
+        nonReentrant
+        returns (uint256 shares)
+    {
+        if (!collateral[token].enabled) revert InvalidCollateral();
+        shares = previewDeposit(token, assets);
+        if (shares == 0) revert InvalidAmount();
+        if (shares < minShares) revert Slippage();
+        _receive(token, msg.sender, assets);
+        availableLiquidity[token] += assets;
+        lpToken[token].mint(msg.sender, shares);
+        emit LiquidityFunded(token, assets);
+        emit LiquidityDeposited(token, msg.sender, assets, shares);
+    }
+
+    function redeemLiquidity(address token, uint256 shares, uint256 minAssets)
+        external
+        nonReentrant
+        returns (uint256 assets)
+    {
+        assets = previewRedeem(token, shares);
+        if (assets == 0) revert InvalidAmount();
+        if (assets < minAssets) revert Slippage();
+        if (assets > availableLiquidity[token]) revert InsufficientLiquidity();
+        lpToken[token].burn(msg.sender, shares);
+        availableLiquidity[token] -= assets;
+        _send(token, assets);
+        emit LiquidityWithdrawn(token, assets);
+        emit LiquidityRedeemed(token, msg.sender, assets, shares);
     }
 
     function withdrawPlatformFees(address token, uint256 amount) external onlyOwner nonReentrant {
@@ -149,17 +198,12 @@ contract CoinMarginVault is ReentrancyGuard {
         if (usdMargin == 0 || usdMargin < order.minUsdMargin) revert InvalidAmount();
 
         uint256 reservedProfit = Math.mulDiv(Math.mulDiv(usdMargin, maxTP, 1e18), amount, usdMargin);
+        if (reservedProfit == 0) revert InvalidAmount();
         if (reservedProfit > availableLiquidity[token]) revert InsufficientLiquidity();
-        // Reuse free collateral, pulling only the remainder from the trader who called the DEX.
-        uint256 balance = balances[token][trader];
-        if (amount > balance) {
-            uint256 shortfall = amount - balance;
-            _receive(token, trader, shortfall);
-            emit CollateralDeposited(token, trader, shortfall);
-            balance = amount;
-        }
-        balances[token][trader] = balance - amount;
+        _receive(token, trader, amount);
+        emit CollateralDeposited(token, trader, amount);
         availableLiquidity[token] -= reservedProfit;
+        reservedLiquidity[token] += reservedProfit;
         positions[id] = CollateralPosition(token, amount, reservedProfit, 0);
         emit CollateralLocked(id, token, trader, amount, usdMargin);
     }
@@ -178,6 +222,7 @@ contract CoinMarginVault is ReentrancyGuard {
         uint256 amount = position.amount;
         uint256 tokenPayout = Math.mulDiv(payout, amount, margin);
         uint256 tokenFee = Math.mulDiv(platformFee, amount, margin);
+        reservedLiquidity[token] -= position.reservedProfit;
         availableLiquidity[token] += amount + position.reservedProfit - tokenPayout - tokenFee;
         platformFees[token] += tokenFee;
         balances[token][trader] += tokenPayout;

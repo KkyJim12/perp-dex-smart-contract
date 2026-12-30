@@ -10,6 +10,7 @@ import {ppUSDC} from "../src/ppUSDC.sol";
 import {opUSDC} from "../src/opUSDC.sol";
 import {pmUSDC} from "../src/pmUSDC.sol";
 import {MockUSDC} from "../src/MockUSDC.sol";
+import {MockWBNB} from "../src/MockWBNB.sol";
 
 contract AtlasDeploymentFixture is DeployAtlas {
     Config private fixtureConfig;
@@ -27,7 +28,9 @@ contract DeployAtlasTest is Test {
     DeployAtlas.Config private config;
 
     function setUp() public {
-        config = DeployAtlas.Config({key: 1, signer: makeAddr("atlas-signer"), maxPriceAge: 5, predictionFeeBps: 125});
+        config = DeployAtlas.Config({
+            key: 1, signer: makeAddr("atlas-signer"), maxPriceAge: 5, predictionFeeBps: 125, useMockWbnb: false
+        });
     }
 
     function _script() private returns (DeployAtlas) {
@@ -39,6 +42,7 @@ contract DeployAtlasTest is Test {
         address firstCreation = vm.computeCreateAddress(owner, vm.getNonce(owner));
         DeployAtlas.Deployment memory deployed = _script().run();
         assertEq(deployed.usdc, firstCreation);
+        assertEq(deployed.mockWbnb, address(0));
         assertEq(MockUSDC(deployed.usdc).owner(), owner);
         assertEq(MockUSDC(deployed.usdc).decimals(), 6);
 
@@ -76,6 +80,19 @@ contract DeployAtlasTest is Test {
         assertEq(ppUSDC(deployed.perpShares).totalSupply(), 0);
         assertEq(opUSDC(deployed.optionShares).totalSupply(), 0);
         assertEq(pmUSDC(deployed.predictionShares).totalSupply(), 0);
+    }
+
+    function testDeployMockWbnbForCoinMargin() public {
+        vm.chainId(56);
+        config.useMockWbnb = true;
+        DeployAtlas.Deployment memory deployed = _script().run();
+        MockWBNB token = MockWBNB(deployed.mockWbnb);
+        assertEq(token.owner(), vm.addr(config.key));
+        assertEq(token.symbol(), "mWBNB");
+        assertEq(token.decimals(), 18);
+        assertEq(token.totalSupply(), 0);
+        assertEq(address(PerpDexAtlas(deployed.perp).usdc()), deployed.usdc);
+        assertNotEq(deployed.mockWbnb, deployed.usdc);
     }
 
     function testEachRunCreatesFreshMockUsdc() public {

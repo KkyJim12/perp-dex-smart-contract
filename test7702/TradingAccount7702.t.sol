@@ -453,6 +453,27 @@ contract TradingAccount7702MarketsTest is Test {
         );
     }
 
+    function testIndividualSponsoredTradesWithinRelayLimits() public {
+        TradingAccount7702.Call[] memory trades = _tradeCalls();
+        for (uint256 i; i < 3; ++i) {
+            TradingAccount7702.Call[] memory calls = new TradingAccount7702.Call[](i == 2 ? 3 : 2);
+            calls[0] = trades[2 * i];
+            calls[0].gasLimit = 65_000;
+            calls[1] = trades[2 * i + 1];
+            calls[1].gasLimit = 650_000;
+            if (i == 2) {
+                calls[2] = TradingAccount7702.Call(
+                    address(usdc), 0, 65_000, abi.encodeCall(usdc.approve, (address(option), 0))
+                );
+            }
+            uint256 deadline = block.timestamp + 90;
+            (uint8 v, bytes32 r, bytes32 s) = vm.sign(KEY, account.batchDigest(calls, i, deadline, sponsor, FEE));
+            vm.prank(sponsor);
+            account.executeSigned{value: FEE, gas: 950_000}(calls, i, deadline, sponsor, abi.encodePacked(r, s, v));
+        }
+        _assertTrades(3);
+    }
+
     function _sponsoredTrade(TradingAccount7702.Call[] memory calls) private {
         uint256 expires = block.timestamp + 300;
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(KEY, account.batchDigest(calls, 0, expires, sponsor, 3 * FEE));
@@ -460,7 +481,7 @@ contract TradingAccount7702MarketsTest is Test {
         account.executeSigned{value: 3 * FEE}(calls, 0, expires, sponsor, abi.encodePacked(r, s, v));
     }
 
-    function _assertTrades() private view {
+    function _assertTrades(uint256 expectedNonce) private view {
         (bytes32 id,,, uint256 margin,,,,,,,,,,,,) = perp.positions(owner, 0);
         assertTrue(id != bytes32(0));
         assertEq(margin, 100e6);
@@ -469,7 +490,7 @@ contract TradingAccount7702MarketsTest is Test {
         assertEq(option.optionBalance(0, owner), 1_000e6);
         assertEq(usdc.balanceOf(owner), 4_800e6 - premium);
         assertEq(usdc.balanceOf(sponsor), 0);
-        assertEq(account.nonce(), 1);
+        assertEq(account.nonce(), expectedNonce);
         assertEq(usdc.allowance(owner, address(perp)), 0);
         assertEq(usdc.allowance(owner, address(prediction)), 0);
         assertEq(usdc.allowance(owner, address(option)), 0);
@@ -478,7 +499,7 @@ contract TradingAccount7702MarketsTest is Test {
     function testSponsoredAtomicTradingAcrossAllThreeMarkets() public {
         assertEq(owner.balance, 0);
         _sponsoredTrade(_tradeCalls());
-        _assertTrades();
+        _assertTrades(1);
         assertEq(owner.balance, 0);
     }
 
@@ -487,7 +508,7 @@ contract TradingAccount7702MarketsTest is Test {
         TradingAccount7702.Call[] memory calls = _tradeCalls();
         vm.prank(owner);
         account.execute(calls);
-        _assertTrades();
+        _assertTrades(1);
         assertEq(owner.balance, 0);
     }
 

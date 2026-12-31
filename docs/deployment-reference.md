@@ -30,8 +30,12 @@ round creation, OneClick and Coin-M collateral setup are separate.
 
 The runner reads `broadcast/DeployPyth.s.sol/<CHAIN_ID>/run-latest.json`
 and the deployed contracts, then prints the addresses without editing `.env`.
-It verifies MockUSDC, PerpDex, CoinMarginVault, PredictionMarketAMM, OptionAMM
-and all three share tokens. If an explorer fails, use `--verify-only` to avoid
+It verifies MockUSDC, PerpDex, CoinMarginVault, PredictionMarketAMM, OptionAMM,
+all three share tokens and TradingAccount7702. Save `TRADING_ACCOUNT7702_ADDRESS`
+as `Settings.tradingAccount7702Address` on the matching Pyth chain after
+applying the backend migration. Each wallet opts into delegation individually.
+Existing Pyth deployments can use the [standalone account runner](eip7702.md).
+If an explorer fails, use `--verify-only` to avoid
 repeating the deployment and mint. For an interrupted broadcast, inspect
 receipts and the deployer's nonce before retrying.
 

@@ -41,6 +41,8 @@ contract DeployPythTest is Test {
         assertEq(d.perp.owner(), owner);
         assertEq(d.prediction.owner(), owner);
         assertEq(d.option.owner(), owner);
+        assertEq(d.tradingAccount.IMPLEMENTATION(), address(d.tradingAccount));
+        assertEq(owner.code.length, 0);
         assertTrue(d.prediction.authorizedBackends(config.backend));
         assertFalse(d.option.authorizedBackends(config.backend));
         assertEq(d.prediction.feeBps(), config.predictionFeeBps);

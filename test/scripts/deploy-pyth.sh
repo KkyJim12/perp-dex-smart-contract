@@ -70,7 +70,7 @@ if MOCK_DEPLOY_EXIT=1 run --broadcast; then exit 1; fi
 [[ "$(<calls)" != *verify-contract* ]]
 
 node - > "$run_dir/run-latest.json" <<'NODE'
-const names = ["MockUSDC", "ppUSDC", "PerpDex", "PredictionMarketAMM", "opUSDC", "OptionAMM"];
+const names = ["MockUSDC", "ppUSDC", "PerpDex", "PredictionMarketAMM", "opUSDC", "OptionAMM", "TradingAccount7702"];
 const transactions = names.map((contractName, i) => ({contractName, transactionType: "CREATE", hash: String(i)}));
 const receipts = transactions.map((tx, i) => ({
     transactionHash: tx.hash, status: "0x1", contractAddress: "0x" + String(i + 1).padStart(40, "0")
@@ -79,7 +79,8 @@ console.log(JSON.stringify({chain: 56, transactions, receipts: receipts.reverse(
 NODE
 run --broadcast
 grep -q -- '--broadcast --slow' calls
-[[ $(grep -c 'verify-contract' calls) == 8 ]]
+[[ $(grep -c 'verify-contract' calls) == 9 ]]
+grep -q '^src/TradingAccount7702.sol:TradingAccount7702 ' calls
 grep -q '^src/CoinMarginVault.sol:CoinMarginVault .*constructor(bool):false:' calls
 grep -q '^src/pmUSDC.sol:pmUSDC .*constructor(address):0x0*4:' calls
 grep -q '^src/PredictionMarketAMM.sol:PredictionMarketAMM .*:0x0*1:0x0*9:125:' calls
@@ -87,9 +88,9 @@ grep -q '^src/PerpDex.sol:PerpDex .*:0x0*1:0x0*9:0x0*2:' calls
 grep -q '^src/OptionAMM.sol:OptionAMM .*:0x0*1:0x0*9:0x0*5:' calls
 echo 'PRIVATE_KEY=' >> .env
 run --verify-only
-[[ $(grep -c 'verify-contract' calls) == 8 && "$(<calls)" != *--broadcast* ]]
+[[ $(grep -c 'verify-contract' calls) == 9 && "$(<calls)" != *--broadcast* ]]
 if MOCK_FAIL=src/MockUSDC.sol:MockUSDC run --verify-only; then exit 1; fi
-grep -q '7 succeeded, 1 failed' output
+grep -q '8 succeeded, 1 failed' output
 node - "$run_dir/run-latest.json" <<'NODE'
 const fs = require("node:fs");
 const file = process.argv[2];

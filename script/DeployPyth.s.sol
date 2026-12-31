@@ -9,6 +9,7 @@ import {PredictionMarketAMM} from "../src/PredictionMarketAMM.sol";
 import {OptionAMM} from "../src/OptionAMM.sol";
 import {ppUSDC} from "../src/ppUSDC.sol";
 import {opUSDC} from "../src/opUSDC.sol";
+import {TradingAccount7702} from "../src/TradingAccount7702.sol";
 
 /// @notice Deploy and initialize the three Pyth markets with fresh six-decimal collateral.
 contract DeployPyth is Script, InitialPairConfig {
@@ -24,6 +25,7 @@ contract DeployPyth is Script, InitialPairConfig {
         PerpDex perp;
         PredictionMarketAMM prediction;
         OptionAMM option;
+        TradingAccount7702 tradingAccount;
     }
 
     function run() external returns (Deployment memory deployed) {
@@ -50,6 +52,8 @@ contract DeployPyth is Script, InitialPairConfig {
         optionShares.setOptionAMM(address(deployed.option));
         _configureBtcEthOptionPairs(deployed.option);
 
+        // Deploying the implementation leaves delegation up to each wallet.
+        deployed.tradingAccount = new TradingAccount7702();
         deployed.usdc.ownerMint(config.backend, 100_000_000e6);
         vm.stopBroadcast();
     }

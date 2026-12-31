@@ -7,7 +7,7 @@ cd "$SCRIPT_DIR/../.."
 usage() {
     echo "Usage: bash script/deploy/deploy-pyth.sh [environment-file] [--dry-run|--broadcast|--verify-only]"
     echo "Default: simulate a fresh Pyth deployment and 100M MockUSDC backend mint."
-    echo "  --broadcast    Deploy, seed, authorize, mint and verify all eight contracts."
+    echo "  --broadcast    Deploy, seed, authorize, mint and verify all nine contracts."
     echo "  --verify-only  Verify the latest confirmed DeployPyth run without sending transactions."
 }
 
@@ -66,6 +66,8 @@ if (String(chain) !== process.env.CHAIN_ID) throw Error("Wrong deployment chain"
 const confirmed = new Map(receipts.filter(r => Number(r.status) === 1).map(r => [r.transactionHash, r]));
 if (transactions.some(t => !t.hash || !confirmed.has(t.hash))) throw Error("Incomplete DeployPyth broadcast");
 const names = ["MockUSDC", "ppUSDC", "PerpDex", "PredictionMarketAMM", "opUSDC", "OptionAMM"];
+// Older broadcasts predate the optional account implementation.
+if (transactions.some(t => t.contractName === "TradingAccount7702")) names.push("TradingAccount7702");
 console.log(names.map(name => {
     const tx = transactions.find(t => t.transactionType === "CREATE" && t.contractName === name);
     const address = confirmed.get(tx?.hash)?.contractAddress;
@@ -75,7 +77,7 @@ console.log(names.map(name => {
 NODE
 )"
 read -r USDC_ADDRESS PPUSDC_ADDRESS PERPDEX_ADDRESS PREDICTION_MARKET_AMM_ADDRESS \
-    OPUSDC_ADDRESS OPTION_AMM_ADDRESS <<< "$addresses"
+    OPUSDC_ADDRESS OPTION_AMM_ADDRESS TRADING_ACCOUNT7702_ADDRESS <<< "$addresses"
 
 read_contract() {
     cast call "$1" "$2" --rpc-url "$RPC_URL" 2> >(redact_output >&2)
@@ -89,6 +91,10 @@ for name in USDC_ADDRESS PPUSDC_ADDRESS PERPDEX_ADDRESS COIN_MARGIN_VAULT_ADDRES
     require_address "$name"
     echo "$name=${!name}"
 done
+if [[ "$MODE" == --broadcast || -n "$TRADING_ACCOUNT7702_ADDRESS" ]]; then
+    require_address TRADING_ACCOUNT7702_ADDRESS
+    echo "TRADING_ACCOUNT7702_ADDRESS=$TRADING_ACCOUNT7702_ADDRESS"
+fi
 
 perp_args="$(cast abi-encode 'constructor(address,address,address)' "$USDC_ADDRESS" "$PYTH_ADDRESS" "$PPUSDC_ADDRESS")"
 coin_args="$(cast abi-encode 'constructor(bool)' false)"
@@ -104,6 +110,9 @@ verify_contract "$PREDICTION_MARKET_AMM_ADDRESS" src/PredictionMarketAMM.sol:Pre
 verify_contract "$PMUSDC_ADDRESS" src/pmUSDC.sol:pmUSDC "$pm_args"
 verify_contract "$OPUSDC_ADDRESS" src/opUSDC.sol:opUSDC
 verify_contract "$OPTION_AMM_ADDRESS" src/OptionAMM.sol:OptionAMM "$option_args"
+if [[ -n "$TRADING_ACCOUNT7702_ADDRESS" ]]; then
+    verify_contract "$TRADING_ACCOUNT7702_ADDRESS" src/TradingAccount7702.sol:TradingAccount7702
+fi
 
 echo "Verification complete. $SUCCESS_COUNT succeeded, $FAILURE_COUNT failed."
 (( FAILURE_COUNT == 0 ))

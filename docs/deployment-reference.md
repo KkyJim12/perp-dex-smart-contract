@@ -31,7 +31,11 @@ round creation, OneClick and Coin-M collateral setup are separate.
 The runner reads `broadcast/DeployPyth.s.sol/<CHAIN_ID>/run-latest.json`
 and the deployed contracts, then prints the addresses without editing `.env`.
 It verifies MockUSDC, PerpDex, CoinMarginVault, PredictionMarketAMM, OptionAMM,
-all three share tokens and TradingAccount7702. Save `TRADING_ACCOUNT7702_ADDRESS`
+all three share tokens, TradingAccount7702 and TradingKeySession7702.
+The script registers the latter on both the perpetual and prediction markets.
+Save `TRADING_SESSION_DELEGATE_ADDRESS` as `Settings.tradingSessionDelegateAddress`
+for [Rabby-compatible trading-key sessions](trading-key-sessions.md).
+For optional per-trade owner signatures, save `TRADING_ACCOUNT7702_ADDRESS`
 as `Settings.tradingAccount7702Address` on the matching Pyth chain after
 applying the backend migration. Each wallet opts into delegation individually.
 Existing Pyth deployments can use the [standalone account runner](eip7702.md).

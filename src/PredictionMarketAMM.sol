@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.20;
 
+import {TradingSessionMarket} from "./TradingSessionMarket.sol";
 import {IERC20} from "lib/openzeppelin-contracts/contracts/token/ERC20/IERC20.sol";
 import {IERC20Metadata} from "lib/openzeppelin-contracts/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {SafeERC20} from "lib/openzeppelin-contracts/contracts/token/ERC20/utils/SafeERC20.sol";
@@ -22,7 +23,7 @@ interface IPredictionPyth {
 /// @dev Cash and outcome balances have 6 decimals; balances are fixed USDC payouts on a win.
 ///      Price/time/volatility odds include a vault edge and actual USDC backs the worst payout.
 ///      This is a collateral hedge, not an external BTC/ETH/SOL derivatives hedge.
-contract PredictionMarketAMM is Ownable2Step, ReentrancyGuard {
+contract PredictionMarketAMM is Ownable2Step, ReentrancyGuard, TradingSessionMarket {
     using SafeERC20 for IERC20;
 
     uint256 public constant BPS = 10_000;
@@ -218,7 +219,7 @@ contract PredictionMarketAMM is Ownable2Step, ReentrancyGuard {
         require(assets > 0, "Zero assets");
         shares = previewDeposit(assets);
         require(shares > 0 && shares >= minShares, "Share slippage");
-        _receiveUSDC(assets);
+        _receiveUSDC(msg.sender, assets);
         shareToken.mint(msg.sender, shares);
         emit Deposited(msg.sender, assets, shares);
     }
@@ -268,6 +269,10 @@ contract PredictionMarketAMM is Ownable2Step, ReentrancyGuard {
         require(shares > assets, "Trade too small");
     }
 
+    function setTradingSessionDelegate(address implementation) external onlyOwner {
+        _configureSessions(implementation);
+    }
+
     function buy(
         uint256 id,
         bool up,
@@ -277,6 +282,7 @@ contract PredictionMarketAMM is Ownable2Step, ReentrancyGuard {
         uint256 deadline,
         bytes[] calldata data
     ) external payable nonReentrant returns (uint256 shares) {
+        address trader = _trader();
         require(block.timestamp <= deadline, "Deadline passed");
         require(shareToken.totalSupply() > 0, "No LP liquidity");
         Market storage m = markets[id];
@@ -286,26 +292,26 @@ contract PredictionMarketAMM is Ownable2Step, ReentrancyGuard {
         uint256 fee;
         (shares, fee) = quoteBuy(id, up, assets, price);
         require(shares > 0 && shares >= minShares, "Share slippage");
-        if (upBalance[id][msg.sender] == 0 && downBalance[id][msg.sender] == 0) {
+        if (upBalance[id][trader] == 0 && downBalance[id][trader] == 0) {
             require(traders[id].length < MAX_TRADERS_PER_MARKET, "Market participant limit");
-            traders[id].push(msg.sender);
+            traders[id].push(trader);
         }
         uint256 oldReserve = Math.max(m.upOutstanding, m.downOutstanding);
         if (up) {
             m.upOutstanding += shares;
-            upBalance[id][msg.sender] += shares;
+            upBalance[id][trader] += shares;
         } else {
             m.downOutstanding += shares;
-            downBalance[id][msg.sender] += shares;
+            downBalance[id][trader] += shares;
         }
         _updateReserve(m, oldReserve);
-        _receiveUSDC(assets);
+        _receiveUSDC(trader, assets);
         require(
             reservedPayout <= Math.mulDiv(usdc.balanceOf(address(this)), MAX_UTILIZATION_BPS, BPS),
             "Vault utilization exceeded"
         );
         totalFees += fee;
-        emit Bought(id, msg.sender, up, assets, shares, fee, price);
+        emit Bought(id, trader, up, assets, shares, fee, price);
     }
 
     /// @notice Backend resolves after expiry using a fresh execution-time quote, even while paused.
@@ -350,9 +356,9 @@ contract PredictionMarketAMM is Ownable2Step, ReentrancyGuard {
         if (oldReserve != 0 && next == 0) --unresolvedExposureMarkets;
     }
 
-    function _receiveUSDC(uint256 assets) private {
+    function _receiveUSDC(address trader, uint256 assets) private {
         uint256 beforeBalance = usdc.balanceOf(address(this));
-        usdc.safeTransferFrom(msg.sender, address(this), assets);
+        usdc.safeTransferFrom(trader, address(this), assets);
         require(usdc.balanceOf(address(this)) - beforeBalance == assets, "Unsupported transfer fee");
     }
 

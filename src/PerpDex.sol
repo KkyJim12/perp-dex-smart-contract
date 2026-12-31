@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.20;
 
+import {TradingSessionMarket} from "./TradingSessionMarket.sol";
 import {CoinMarginVault} from "./CoinMarginVault.sol";
 
 import "lib/pyth-sdk-solidity/PythStructs.sol";
@@ -15,7 +16,7 @@ interface IppUSDC {
     function decimals() external view returns (uint8);
 }
 
-contract PerpDex {
+contract PerpDex is TradingSessionMarket {
     IPyth public pyth;
     ERC20 public usdc;
     IppUSDC public ppUSDC; // LP token
@@ -780,6 +781,10 @@ contract PerpDex {
     // OPEN POSITION
     // ------------------------------------------------------------------
 
+    function setTradingSessionDelegate(address implementation) external onlyOwner {
+        _configureSessions(implementation);
+    }
+
     function openPosition(
         string calldata pairs,
         bool isLong,
@@ -792,7 +797,7 @@ contract PerpDex {
         CoinMarginVault.Order memory order = CoinMarginVault.Order(
             address(0), margin, 0, leverage, isLong, takeProfit, stopLoss
         );
-        _openPosition(pairs, order, priceUpdateData);
+        _openPosition(_trader(), pairs, order, priceUpdateData);
     }
 
     /// @notice Open with the full Coin-M margin transferred from the caller's wallet by the vault.
@@ -802,7 +807,7 @@ contract PerpDex {
         whenTradingActive
     {
         if (order.token == address(0)) revert CoinMarginVault.InvalidCollateral();
-        _openPosition(pairs, order, priceUpdateData);
+        _openPosition(msg.sender, pairs, order, priceUpdateData);
     }
 
     function _validatePositionSize(string calldata pairs, PairInfo storage info, uint256 margin, uint256 leverage)
@@ -844,11 +849,11 @@ contract PerpDex {
         }
     }
 
-    function _nextPositionId() internal view returns (bytes32) {
-        return keccak256(abi.encodePacked(msg.sender, block.timestamp, block.number, positions[msg.sender].length));
+    function _nextPositionId(address trader) internal view returns (bytes32) {
+        return keccak256(abi.encodePacked(trader, block.timestamp, block.number, positions[trader].length));
     }
 
-    function _openPosition(string calldata pairs, CoinMarginVault.Order memory order, bytes[] calldata priceUpdateData) internal {
+    function _openPosition(address trader, string calldata pairs, CoinMarginVault.Order memory order, bytes[] calldata priceUpdateData) internal {
         PairInfo storage info = _pairInfo[pairs];
         bool coinM = order.token != address(0);
         uint256 margin = order.amount;
@@ -862,11 +867,11 @@ contract PerpDex {
             if (quote.price <= 0 || quote.publishTime == 0 || quote.publishTime > block.timestamp) {
                 revert CoinMarginVault.InvalidCollateral();
             }
-            id = _nextPositionId();
-            margin = coinMarginVault.lockCollateral(id, msg.sender, order, toUint(quote.price), quote.expo, info.maxTP);
+            id = _nextPositionId(trader);
+            margin = coinMarginVault.lockCollateral(id, trader, order, toUint(quote.price), quote.expo, info.maxTP);
             // A token callback must not consume this position ID through a nested USD-M open.
-            require(id == _nextPositionId());
-            _trackUser(msg.sender);
+            require(id == _nextPositionId(trader));
+            _trackUser(trader);
         }
 
         bool isLong = order.isLong;
@@ -898,8 +903,8 @@ contract PerpDex {
 
         uint256 exposure = (margin * info.maxTP) / ONE;
         if (!coinM) {
-            require(usdc.transferFrom(msg.sender, address(this), margin));
-            id = _nextPositionId();
+            require(usdc.transferFrom(trader, address(this), margin));
+            id = _nextPositionId(trader);
             totalOpenMargin += margin;
             totalWorstCaseProfit += exposure;
             OpenMargins storage margins = pairOpenMargins[pairs];
@@ -907,7 +912,7 @@ contract PerpDex {
             else margins.shortMargin += margin;
         }
         positionWorstCaseProfit[id] = exposure;
-        _finalizeOpenPosition(id, pairs, isLong, margin, leverage, size, info.pythTokenId, 0, price, takeProfit, stopLoss);
+        _finalizeOpenPosition(trader, id, pairs, isLong, margin, leverage, size, info.pythTokenId, 0, price, takeProfit, stopLoss);
     }
 
     function _validateStopLoss(bool isLong, uint256 price, uint256 takeProfit, uint256 stopLoss) internal pure {
@@ -921,6 +926,7 @@ contract PerpDex {
     }
 
     function _finalizeOpenPosition(
+        address trader,
         bytes32 id,
         string calldata pairs,
         bool isLong,
@@ -946,7 +952,7 @@ contract PerpDex {
 
         PairFunding storage pf = pairFunding[pairs];
 
-        positions[msg.sender].push(
+        positions[trader].push(
             Position(
                 id,
                 pairs,
@@ -972,7 +978,7 @@ contract PerpDex {
 
         emit OpenPosition(
             id,
-            msg.sender,
+            trader,
             pairs,
             isLong,
             netMargin,
@@ -988,7 +994,7 @@ contract PerpDex {
 
         // Emit validation event if TP/SL were set
         if (tp > 0 || sl > 0) {
-            emit TPSLValidated(id, msg.sender, entryPrice, tp, sl, isLong, "open");
+            emit TPSLValidated(id, trader, entryPrice, tp, sl, isLong, "open");
         }
     }
 
@@ -996,13 +1002,22 @@ contract PerpDex {
     // MODIFY TP / SL
     // ------------------------------------------------------------------
 
+    function _positionTrader(bytes32 positionId) private returns (address trader) {
+        trader = _trader();
+        if (trader != msg.sender) {
+            (address token,,,) = coinMarginVault.positions(positionId);
+            require(token == address(0));
+        }
+    }
+
     function modifyTpSl(
         bytes32 positionId,
         uint256 newTP,
         uint256 newSL,
         bytes[] calldata priceUpdateData
     ) external payable {
-        Position storage pos = _findOpenPosition(msg.sender, positionId);
+        address trader = _positionTrader(positionId);
+        Position storage pos = _findOpenPosition(trader, positionId);
         uint256 currentPrice = toUint(_updateAndGetPythPrice(priceUpdateData, pos.pythTokenId).price);
         PairInfo storage info = _pairInfo[pos.pairs];
 
@@ -1019,18 +1034,19 @@ contract PerpDex {
 
         pos.takeProfit = newTP;
         pos.stopLoss = newSL;
-        emit TPSLModified(positionId, msg.sender, newTP, newSL);
-        emit TPSLValidated(positionId, msg.sender, currentPrice, newTP, newSL, pos.isLong, "modify");
+        emit TPSLModified(positionId, trader, newTP, newSL);
+        emit TPSLValidated(positionId, trader, currentPrice, newTP, newSL, pos.isLong, "modify");
     }
 
     function closePosition(
         bytes32 positionId,
         bytes[] calldata priceUpdateData
     ) external payable {
-        Position storage pos = _findOpenPosition(msg.sender, positionId);
+        address trader = _positionTrader(positionId);
+        Position storage pos = _findOpenPosition(trader, positionId);
         require(!pairPaused[pos.pairs], "Pair paused");
         uint256 price = toUint(_updateAndGetPythPrice(priceUpdateData, pos.pythTokenId).price);
-        _closePosition(msg.sender, pos, price, "close");
+        _closePosition(trader, pos, price, "close");
     }
 
     function triggerTpSl(
@@ -1200,6 +1216,12 @@ contract PerpDex {
     // ADMIN FUNCTIONS - Pair Configuration
     // ------------------------------------------------------------------
 
+    error InvalidPairConfig();
+
+    function _validatePairConfig(uint256 ratio, uint256 size, uint256 minLev, uint256 maxLev) private pure {
+        if (minLev == 0 || minLev > maxLev || ratio == 0 || size == 0) revert InvalidPairConfig();
+    }
+
     /**
      * @notice Update pair configuration (owner only)
      * @param pairs Trading pair name (e.g., "BTC_USD")
@@ -1217,10 +1239,7 @@ contract PerpDex {
     ) external onlyOwner {
         PairInfo storage info = _pairInfo[pairs];
         require(bytes(info.name).length > 0, "Pair does not exist");
-        require(minLeverage > 0 && maxLeverage > 0, "Invalid leverage");
-        require(minLeverage <= maxLeverage, "Min leverage > max leverage");
-        require(liquidityRatio > 0, "Invalid liquidity ratio");
-        require(maxPositionSize > 0, "Invalid position size");
+        _validatePairConfig(liquidityRatio, maxPositionSize, minLeverage, maxLeverage);
         _validatePairMaxTP(info.maxTP);
 
         // Update total ratio
@@ -1298,10 +1317,7 @@ contract PerpDex {
         uint256 maxTP
     ) external onlyOwner {
         require(bytes(_pairInfo[pairs].name).length == 0, "Pair already exists");
-        require(minLeverage > 0 && maxLeverage > 0, "Invalid leverage");
-        require(minLeverage <= maxLeverage, "Min leverage > max leverage");
-        require(liquidityRatio > 0, "Invalid liquidity ratio");
-        require(maxPositionSize > 0, "Invalid position size");
+        _validatePairConfig(liquidityRatio, maxPositionSize, minLeverage, maxLeverage);
 
         _addPair(
             pairs,

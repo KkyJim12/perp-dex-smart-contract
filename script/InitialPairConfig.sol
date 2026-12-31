@@ -129,7 +129,7 @@ abstract contract InitialPairConfig {
             15,
             50000e6,
             2,
-            100,
+            500,
             INITIAL_MAX_TP
         );
         dex.addPair(
@@ -138,7 +138,7 @@ abstract contract InitialPairConfig {
             20,
             50000e6,
             2,
-            100,
+            500,
             INITIAL_MAX_TP
         );
         dex.addPair(
@@ -147,7 +147,7 @@ abstract contract InitialPairConfig {
             15,
             50000e6,
             2,
-            100,
+            500,
             INITIAL_MAX_TP
         );
         dex.addPair(
@@ -156,7 +156,7 @@ abstract contract InitialPairConfig {
             15,
             50000e6,
             2,
-            100,
+            500,
             INITIAL_MAX_TP
         );
     }
@@ -195,9 +195,9 @@ abstract contract InitialPairConfig {
         // dex.addPair("SPY", 1500, 50000e6, 2, 100, INITIAL_MAX_TP);
         dex.addPair("XAU_USD", 1000, 20000e6, 2, 250, INITIAL_MAX_TP);
         dex.addPair("XAG_USD", 1000, 20000e6, 2, 250, INITIAL_MAX_TP);
-        dex.addPair("USD_JPY", 1500, 50000e6, 2, 100, INITIAL_MAX_TP);
-        dex.addPair("EUR_USD", 2000, 50000e6, 2, 100, INITIAL_MAX_TP);
-        dex.addPair("VOO_USD", 1500, 50000e6, 2, 100, INITIAL_MAX_TP);
-        dex.addPair("QQQ_USD", 1500, 50000e6, 2, 100, INITIAL_MAX_TP);
+        dex.addPair("USD_JPY", 1500, 50000e6, 2, 500, INITIAL_MAX_TP);
+        dex.addPair("EUR_USD", 2000, 50000e6, 2, 500, INITIAL_MAX_TP);
+        dex.addPair("VOO_USD", 1500, 50000e6, 2, 500, INITIAL_MAX_TP);
+        dex.addPair("QQQ_USD", 1500, 50000e6, 2, 500, INITIAL_MAX_TP);
     }
 }

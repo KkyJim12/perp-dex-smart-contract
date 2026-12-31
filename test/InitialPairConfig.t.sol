@@ -44,6 +44,7 @@ contract InitialPairConfigTest is Test, InitialPairConfig {
             assertEq(pairs[i].liquidityRatio, info.liquidityRatio * 100);
             assertEq(pairs[i].maxPositionSize, info.maxPositionSize);
             assertEq(pairs[i].minLeverage, info.minLeverage);
+            assertEq(info.maxLeverage, i < 3 || i >= 8 ? 500 : 250, info.name);
             assertEq(pairs[i].maxLeverage, info.maxLeverage);
             assertEq(pairs[i].maxTP, info.maxTP);
             assertEq(info.availableLiquidity, 0);
@@ -51,7 +52,6 @@ contract InitialPairConfigTest is Test, InitialPairConfig {
             assertEq(info.usedLiquidity, 0);
             assertEq(pairs[i].usedLiquidity, 0);
             if (i >= 8) {
-                assertEq(info.maxLeverage, 100);
                 assertEq(info.maxPositionSize, 50_000e6);
             }
             totalWeight += info.liquidityRatio;

@@ -222,8 +222,8 @@ seed the canonical configuration from `script/InitialPairConfig.sol`.
 The twelve enabled pairs are `BTC_USD`, `ETH_USD`, `SOL_USD`, `BNB_USD`,
 `HYPE_USD`, `DOGE_USD`, `XAU_USD`, `XAG_USD`, `USD_JPY`, `EUR_USD`,
 `VOO_USD`, and `QQQ_USD`. Commented-out pairs are not seeded.
-BTC, ETH, and SOL allow up to 500x leverage; BNB, HYPE, DOGE, XAU, and XAG
-allow 250x; FX and ETF pairs allow 100x. All pairs have a 2x minimum leverage
+BTC, ETH, SOL, USD/JPY, EUR/USD, VOO, and QQQ allow up to 500x leverage.
+BNB, HYPE, DOGE, XAU, and XAG allow up to 250x. All pairs have a 2x minimum leverage
 and 500% maximum profit on margin. Maximum position sizes are 500,000 USDC
 for crypto, 20,000 USDC for metals, and 50,000 USDC for FX and ETFs.
 

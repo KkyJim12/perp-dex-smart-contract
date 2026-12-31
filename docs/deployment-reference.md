@@ -4,6 +4,37 @@ See the [project README](../README.md) for the Atlas perpetual and prediction ov
 
 Commands below assume the repository root as the working directory.
 
+## Fresh Pyth markets with MockUSDC
+
+Use Bash, Foundry and Node.js. Set `PRIVATE_KEY`, `RPC_URL`, `CHAIN_ID`,
+`PYTH_ADDRESS` and `BACKEND_ADDRESS` in `.env`. The optional
+`PREDICTION_FEE_BPS` defaults to 300 and cannot exceed 500. Etherscan V2
+networks including BNB require `ETHERSCAN_API_KEY` for broadcast and verification.
+An alternate environment file can go before the mode flag.
+
+```bash
+# Simulate without sending transactions or contacting an explorer.
+bash script/deploy/deploy-pyth.sh --dry-run
+# Deploy, seed, authorize, mint and verify.
+bash script/deploy/deploy-pyth.sh --broadcast
+# Retry verification of the latest confirmed run on this chain.
+bash script/deploy/deploy-pyth.sh --verify-only
+```
+
+Each deployment creates fresh MockUSDC regardless of existing token or mint
+settings. PerpDex gets the 12 pairs from `InitialPairConfig`, predictions get
+BTC, ETH and SOL, and options get BTC and ETH. The deployer keeps ownership.
+Only PredictionMarketAMM grants the backend operator access. The backend
+receives 100,000,000 MockUSDC in the final transaction. Liquidity deposits,
+round creation, OneClick and Coin-M collateral setup are separate.
+
+The runner reads `broadcast/DeployPyth.s.sol/<CHAIN_ID>/run-latest.json`
+and the deployed contracts, then prints the addresses without editing `.env`.
+It verifies MockUSDC, PerpDex, CoinMarginVault, PredictionMarketAMM, OptionAMM
+and all three share tokens. If an explorer fails, use `--verify-only` to avoid
+repeating the deployment and mint. For an interrupted broadcast, inspect
+receipts and the deployer's nonce before retrying.
+
 ## EIP-7702 trading accounts
 
 `TradingAccount7702` adds atomic approval-and-trade batches and signed sponsored

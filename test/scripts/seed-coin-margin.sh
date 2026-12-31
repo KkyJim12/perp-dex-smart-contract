@@ -23,6 +23,7 @@ forge() {
 export -f cast forge
 printf '%s\n' PRIVATE_KEY=1 RPC_URL=http://localhost:8545 CHAIN_ID=56 USE_MOCK_WBNB=true > "$fixture"
 EXPECTED=atlas bash "$runner" "$fixture"
+EXPECTED=perp bash "$runner" "$fixture" perp --dry-run
 EXPECTED=both bash "$runner" "$fixture" both
 printf '%s\n' CHAIN_ID=97 USE_MOCK_WBNB=false >> "$fixture"
 EXPECTED=atlas bash "$runner" "$fixture"

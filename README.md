@@ -54,11 +54,13 @@ USD value of the tokens received can change with the collateral price.
 
 1. Set the target DEX addresses and the token addresses and feed IDs in
    `.env`. On [BNB Smart Chain](docs/perpdex-atlas.md#bnb-smart-chain),
-   [.env.example](.env.example) selects MockWBNB for Atlas Coin-M.
-   With `USE_MOCK_WBNB=true`, save the combined deployment's confirmed
+   [.env.example](.env.example) includes MockWBNB settings for Pyth and Atlas.
+   With `USE_MOCK_WBNB=true`, save the selected chain's confirmed
    MockWBNB address as `COIN_M_WBNB_TOKEN`. This token has no BNB backing
    or redemption. Use it only for testing.
-   Seed the perpetual markets first so the seeder can check the BNB/USD feed.
+   Seed the perpetual markets first. On chains 56 and 97, the seeder checks
+   `COIN_M_WBNB_PYTH_FEED_ID` against the Pyth DEX's `BNB_USD` pair and
+   `COIN_M_WBNB_ATLAS_FEED_ID` against the Atlas pair for the selected targets.
    Other networks support WBTC, WETH, AAPLX, NVDAX and TSLAX as optional
    entries. Use the USD feed for the actual collateral token, including any
    token-to-underlying conversion. Pyth feed IDs are `bytes32` and Atlas feed
@@ -68,6 +70,8 @@ USD value of the tokens received can change with the collateral price.
    is Atlas on chains 56 and 97 and both vaults on other networks. Use
    `perp` or `atlas` to target one DEX. Add `--broadcast` as the last
    argument to register the assets using the DEX owner's key.
+   For Pyth only, run `bash script/deploy/seed-coin-margin.sh .env perp --dry-run`
+   with `PERPDEX_ADDRESS` set. This includes all configured Pyth collateral.
    For Atlas only, run `bash script/deploy/seed-atlas-coin-margin.sh .env`.
    This uses `PERPDEX_ATLAS_ADDRESS` and each configured token's Atlas feed ID.
 3. Anyone can approve the **vault** and call `depositLiquidity(token, assets, minShares)`

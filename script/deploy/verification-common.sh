@@ -43,7 +43,10 @@ require_address() {
     fi
 }
 
-ACTUAL_CHAIN_ID="$(cast chain-id --rpc-url "$RPC_URL")"
+if ! ACTUAL_CHAIN_ID="$(cast chain-id --rpc-url "$RPC_URL" 2>/dev/null)"; then
+    echo "Error: could not read chain ID from RPC." >&2
+    exit 1
+fi
 if [[ "$ACTUAL_CHAIN_ID" != "$CHAIN_ID" ]]; then
     echo "Error: RPC chain ID is $ACTUAL_CHAIN_ID but CHAIN_ID is $CHAIN_ID." >&2
     exit 1
@@ -83,7 +86,7 @@ case "$CHAIN_ID" in
         fi
         ;;
 esac
-if [[ "$VERIFIER" == etherscan && -z "$VERIFIER_API_KEY" ]]; then
+if [[ "${1:-}" != --dry-run && "$VERIFIER" == etherscan && -z "$VERIFIER_API_KEY" ]]; then
     echo "Error: ETHERSCAN_API_KEY is required for Etherscan API V2 on chain $CHAIN_ID." >&2
     exit 1
 fi
@@ -100,6 +103,7 @@ require_contract_code() {
 redact_output() {
     local line
     while IFS= read -r line || [[ -n "$line" ]]; do
+        if [[ -n "${PRIVATE_KEY:-}" ]]; then line=${line//"$PRIVATE_KEY"/[redacted]}; fi
         if [[ -n "$VERIFIER_API_KEY" ]]; then line=${line//"$VERIFIER_API_KEY"/[redacted]}; fi
         if [[ -n "$VERIFIER_API_KEY_ENCODED" ]]; then line=${line//"$VERIFIER_API_KEY_ENCODED"/[redacted]}; fi
         if [[ -n "$RPC_URL" ]]; then line=${line//"$RPC_URL"/[RPC URL redacted]}; fi

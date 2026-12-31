@@ -5,6 +5,7 @@ import {IERC20Metadata} from "lib/openzeppelin-contracts/contracts/token/ERC20/e
 import {AtlasSeedConfig} from "./AtlasSeedConfig.sol";
 import {CoinMarginVault} from "../src/CoinMarginVault.sol";
 import {MockWBNB} from "../src/MockWBNB.sol";
+import {PerpDex} from "../src/PerpDex.sol";
 import {PerpDexAtlas} from "../src/PerpDexAtlas.sol";
 
 interface ICoinMarginTarget {
@@ -69,13 +70,14 @@ contract ConfigureCoinMargin is AtlasSeedConfig {
         if (atlas) atlasVault = _vault(atlasTarget, vm.addr(key));
         require(!perp || !atlas || perpVault != atlasVault, "Targets must be different");
 
-        bool bnbAtlas = atlas && _isBnbChain();
+        bool bnb = _isBnbChain();
+        bool bnbAtlas = atlas && bnb;
         string[5] memory symbols = [string("WBTC"), "WETH", "AAPLX", "NVDAX", "TSLAX"];
         if (bnbAtlas) {
             symbols = [string("BTCB"), "WETH", "NVDAON", "AAPLON", "TSLAON"];
             _checkBnbPerp(PerpDexAtlas(address(atlasVault.dex())));
         }
-        Asset[] memory assets = new Asset[](bnbAtlas ? 6 : 5);
+        Asset[] memory assets = new Asset[](bnb ? 6 : 5);
         bool configured;
         for (uint256 i = 0; i < assets.length; i++) {
             string memory symbol = i < symbols.length ? symbols[i] : "WBNB";
@@ -87,6 +89,11 @@ contract ConfigureCoinMargin is AtlasSeedConfig {
                 require(token != assets[j].token, "Duplicate collateral token");
             }
             if (bnbAtlas) _checkBnbCollateral(atlasVault, assets[i], i);
+            if (perp && i == symbols.length) {
+                bytes32 bnbFeed = PerpDex(payable(perpTarget)).pairInfo("BNB_USD").pythTokenId;
+                require(assets[i].pythFeed == bnbFeed, "Coin-M Pyth BNB feed mismatch");
+                _checkBnbConfig(perpVault, assets[i], bnbFeed);
+            }
             configured = true;
         }
         require(configured, "Set at least one COIN_M token address");
@@ -104,11 +111,15 @@ contract ConfigureCoinMargin is AtlasSeedConfig {
     function _checkBnbCollateral(CoinMarginVault vault, Asset memory asset, uint256 index) private view {
         string[6] memory markets = [string("BTC_USD"), "ETH_USD", "NVDA_USD", "AAPL_USD", "TSLA_USD", "BNB_USD"];
         PerpDexAtlas dex = PerpDexAtlas(address(vault.dex()));
-        require(IERC20Metadata(asset.token).decimals() == 18, "Coin-M token must have 18 decimals");
         require(dex.pairInfo(markets[index]).atlasFeedId == bytes4(asset.atlasFeed), "Coin-M market feed mismatch");
+        _checkBnbConfig(vault, asset, asset.atlasFeed);
+    }
+
+    function _checkBnbConfig(CoinMarginVault vault, Asset memory asset, bytes32 expectedFeed) private view {
+        require(IERC20Metadata(asset.token).decimals() == 18, "Coin-M token must have 18 decimals");
         (bytes32 feed, uint8 decimals, bool enabled) = vault.collateral(asset.token);
         if (feed != bytes32(0)) {
-            require(feed == asset.atlasFeed && decimals == 18 && enabled == asset.enabled, "Coin-M config mismatch");
+            require(feed == expectedFeed && decimals == 18 && enabled == asset.enabled, "Coin-M config mismatch");
         }
     }
 

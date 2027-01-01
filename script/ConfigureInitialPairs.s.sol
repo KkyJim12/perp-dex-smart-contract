@@ -67,14 +67,18 @@ contract ConfigurePredictionPairs is Script, InitialPairConfig {
     }
 }
 
-/// @notice Seed BTC, ETH and SOL on an owner-controlled option vault.
+/// @notice Complete the BTC, ETH and SOL pairs on an owner-controlled Pyth option vault.
 contract ConfigureOptionPairs is Script, InitialPairConfig {
     function run() external {
-        uint256 privateKey = vm.envUint("PRIVATE_KEY");
-        OptionAMM amm = OptionAMM(vm.envAddress("OPTION_AMM_ADDRESS"));
+        require(block.chainid == vm.envUint("CHAIN_ID"), "Wrong chain");
+        _seed(OptionAMM(vm.envAddress("OPTION_AMM_ADDRESS")), vm.envAddress("PYTH_ADDRESS"), vm.envUint("PRIVATE_KEY"));
+    }
+
+    function _seed(OptionAMM amm, address pyth, uint256 privateKey) internal {
         require(address(amm).code.length > 0, "No option AMM at target address");
+        require(address(amm.pyth()) == pyth, "Unexpected Pyth oracle");
+        require(amm.opUSDC().optionAMM() == address(amm), "Unexpected option LP vault");
         require(amm.owner() == vm.addr(privateKey), "Signer is not option owner");
-        require(amm.pairCount() == 0, "Option pairs already initialized");
         vm.startBroadcast(privateKey);
         _configureOptionPairs(amm);
         vm.stopBroadcast();

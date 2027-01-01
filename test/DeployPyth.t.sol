@@ -71,19 +71,17 @@ contract DeployPythTest is Test {
         vm.expectRevert();
         d.perp.allPairs(12);
         assertEq(d.prediction.pairCount(), 3);
-        assertEq(d.option.pairCount(), 2);
+        assertEq(d.option.pairCount(), 3);
         string[3] memory symbols = ["BTC", "ETH", "SOL"];
         for (uint256 i; i < symbols.length; ++i) {
             (string memory name, bytes32 feed, bool active) = d.prediction.pairs(i);
             assertEq(name, symbols[i]);
             assertTrue(active);
             assertEq(feed, d.perp.pairInfo(string.concat(name, "_USD")).pythTokenId);
-            if (i < 2) {
-                (string memory optionName, bytes32 optionFeed, bool optionActive) = d.option.pairs(i);
-                assertEq(optionName, name);
-                assertEq(optionFeed, feed);
-                assertTrue(optionActive);
-            }
+            (string memory optionName, bytes32 optionFeed, bool optionActive) = d.option.pairs(i);
+            assertEq(optionName, name);
+            assertEq(optionFeed, feed);
+            assertTrue(optionActive);
         }
     }
 

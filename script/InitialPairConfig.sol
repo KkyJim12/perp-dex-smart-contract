@@ -12,14 +12,26 @@ import "../src/OptionAMM.sol";
 abstract contract InitialPairConfig {
     uint256 internal constant INITIAL_MAX_TP = 5e18;
 
-    function _configureBtcEthOptionPairs(OptionAMM amm) internal {
-        amm.addPair("BTC", 0xe62df6c8b4a85fe1a67db44dc12de5db330f7ac66b72dc658afedf0f4a415b43);
-        amm.addPair("ETH", 0xff61491a931112ddf1bd8147cd1b641375f79f5825126d665480874634fd0ace);
-    }
-
+    /// @dev Pair IDs are permanent. Only append to a matching, active prefix.
     function _configureOptionPairs(OptionAMM amm) internal {
-        _configureBtcEthOptionPairs(amm);
-        amm.addPair("SOL", 0xef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed0c6c7bc0f4cfac8c280b56d);
+        string[3] memory symbols = ["BTC", "ETH", "SOL"];
+        bytes32[3] memory feeds = [
+            bytes32(0xe62df6c8b4a85fe1a67db44dc12de5db330f7ac66b72dc658afedf0f4a415b43),
+            0xff61491a931112ddf1bd8147cd1b641375f79f5825126d665480874634fd0ace,
+            0xef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed0c6c7bc0f4cfac8c280b56d
+        ];
+        uint256 count = amm.pairCount();
+        for (uint256 i; i < symbols.length; ++i) {
+            if (i < count) {
+                (string memory name, bytes32 feed, bool active) = amm.pairs(i);
+                require(active, "Option pair inactive");
+                require(
+                    keccak256(bytes(name)) == keccak256(bytes(symbols[i])) && feed == feeds[i], "Unexpected option pair"
+                );
+            } else {
+                amm.addPair(symbols[i], feeds[i]);
+            }
+        }
     }
 
     function _configurePredictionPairs(PredictionMarketAMM amm) internal {

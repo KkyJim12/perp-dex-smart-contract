@@ -52,7 +52,7 @@ contract DeployPyth is Script, InitialPairConfig {
         opUSDC optionShares = new opUSDC();
         deployed.option = new OptionAMM(collateral, config.pyth, address(optionShares));
         optionShares.setOptionAMM(address(deployed.option));
-        _configureBtcEthOptionPairs(deployed.option);
+        _configureOptionPairs(deployed.option);
 
         // Deploying the implementation leaves delegation up to each wallet.
         deployed.tradingAccount = new TradingAccount7702();

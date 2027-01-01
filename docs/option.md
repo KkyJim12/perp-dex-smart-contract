@@ -21,12 +21,19 @@ on OptionAMM when `OPTION_AMM_ADDRESS` is configured. Alternatively, the owner
 can call `authorizeBackend(backend,true)` directly. Authorization can be revoked.
 The owner remains able to operate rounds if the backend needs recovery.
 
-Seed BTC, ETH, and SOL using the new option target:
+Set `CHAIN_ID`, `RPC_URL`, `PRIVATE_KEY` (vault owner), `OPTION_AMM_ADDRESS` and
+`PYTH_ADDRESS`. Run the Pyth option seeder to preview and then send any missing pairs.
 
 ```bash
-bash script/deploy/seed-initial-pairs.sh .env option --dry-run
-bash script/deploy/seed-initial-pairs.sh .env option
+bash script/deploy/seed-pyth-option-pairs.sh .env --dry-run
+bash script/deploy/seed-pyth-option-pairs.sh .env --broadcast
 ```
+
+The script defaults to a dry run. It checks the chain, signer, Pyth oracle and
+opUSDC vault link, then checks BTC, ETH and SOL at IDs 0, 1 and 2. An older Pyth deployment
+with BTC and ETH receives only SOL. A complete vault needs no transactions.
+An inactive pair, different symbol or different Pyth feed at these IDs stops
+the run. Later pairs are left alone.
 
 Pair IDs are permanent. The owner adds or removes pairs. Removing a pair stops
 new markets but preserves the feed and lifecycle of existing markets.

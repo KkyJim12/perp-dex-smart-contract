@@ -22,8 +22,8 @@ bash script/deploy/deploy-pyth.sh --verify-only
 ```
 
 Each deployment creates fresh MockUSDC regardless of existing token or mint
-settings. PerpDex gets the 12 pairs from `InitialPairConfig`, predictions get
-BTC, ETH and SOL, and options get BTC and ETH. The deployer keeps ownership.
+settings. PerpDex gets the 12 pairs from `InitialPairConfig`. Predictions and
+options each get BTC, ETH and SOL at IDs 0, 1 and 2. The deployer keeps ownership.
 Only PredictionMarketAMM grants the backend operator access. The backend
 receives 100,000,000 MockUSDC in the final transaction. Liquidity deposits,
 round creation, OneClick and Coin-M collateral setup are separate.
@@ -484,7 +484,7 @@ that stop fresh purchases until withdrawals are processed.
 
 Deploy with `DeployOptionAMM.s.sol`, authorize `BACKEND_ADDRESS` through the
 initialization script, and seed pairs with
-`bash script/deploy/seed-initial-pairs.sh .env option`. Markets use 18-decimal
+`bash script/deploy/seed-pyth-option-pairs.sh .env --broadcast`. Markets use 18-decimal
 USD strike units. This replaces the old option ABI and requires redeployment.
 See [backend lifecycle, trading interfaces, pricing limits, and LP integration](option.md).
 

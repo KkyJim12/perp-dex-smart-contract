@@ -12,7 +12,7 @@ fi
 
 ENV_FILE="${1:-.env}"
 TARGET="${2:-both}"
-MODE="${3:-}"
+readonly MODE="${3:-}"
 case "$TARGET" in
     both) ENTRYPOINT=ConfigureInitialPairs ;;
     perp) ENTRYPOINT=ConfigurePerpDexPairs ;;
@@ -57,9 +57,13 @@ if [[ "$TARGET" == "prediction" ]]; then
 fi
 if [[ "$TARGET" == "option" ]]; then
     : "${OPTION_AMM_ADDRESS:?Error: OPTION_AMM_ADDRESS is required}"
+    : "${PYTH_ADDRESS:?Error: PYTH_ADDRESS is required}"
 fi
 
-ACTUAL_CHAIN_ID="$(cast chain-id --rpc-url "$RPC_URL")"
+if ! ACTUAL_CHAIN_ID="$(cast chain-id --rpc-url "$RPC_URL" 2>/dev/null)"; then
+    echo "Error: could not read the RPC chain ID." >&2
+    exit 1
+fi
 if [[ "$ACTUAL_CHAIN_ID" != "$CHAIN_ID" ]]; then
     echo "Error: RPC returned chain ID $ACTUAL_CHAIN_ID; expected CHAIN_ID $CHAIN_ID." >&2
     exit 1
@@ -69,8 +73,10 @@ FORGE_ARGS=(
     script "script/ConfigureInitialPairs.s.sol:$ENTRYPOINT"
     --rpc-url "$RPC_URL"
     --slow
-    -vvvv
 )
+if [[ "$TARGET" != "option" ]]; then
+    FORGE_ARGS+=(-vvvv)
+fi
 if [[ "$CHAIN_ID" == "56" ]]; then
     FORGE_ARGS+=(--legacy)
 fi

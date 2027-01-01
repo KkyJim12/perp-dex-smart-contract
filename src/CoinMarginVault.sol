@@ -13,9 +13,11 @@ interface ICoinMarginDex {
     function usdc() external view returns (address);
 }
 
-/// @notice Holds wallet-funded Coin-M positions, claimable payouts and per-token LP pools for one PerpDex.
+/// @notice Holds wallet-funded Coin-M positions and pays traders in their original collateral token.
 contract CoinMarginVault is ReentrancyGuard {
     using SafeERC20 for IERC20;
+
+    uint256 private constant AUTO_PAYOUT_GAS = 100_000;
 
     struct Collateral {
         bytes32 feedId;
@@ -44,7 +46,7 @@ contract CoinMarginVault is ReentrancyGuard {
     bool public constant supportsWalletFunding = true;
     bool private immutable atlas;
     mapping(address => Collateral) public collateral;
-    mapping(address => mapping(address => uint256)) public balances; // token => trader => claimable payout
+    mapping(address => mapping(address => uint256)) public balances; // token => trader => deferred payout
     mapping(address => CoinMarginLP) public lpToken;
     mapping(address => uint256) public reservedLiquidity;
     mapping(address => uint256) public availableLiquidity;
@@ -73,6 +75,9 @@ contract CoinMarginVault is ReentrancyGuard {
     );
     event CollateralSettled(
         bytes32 indexed positionId, address indexed token, address indexed trader, uint256 payout, uint256 platformFee
+    );
+    event CollateralPayoutDeferred(
+        bytes32 indexed positionId, address indexed token, address indexed trader, uint256 amount
     );
 
     constructor(bool usesAtlas) {
@@ -109,11 +114,11 @@ contract CoinMarginVault is ReentrancyGuard {
         emit CollateralConfigured(token, feedId, decimals, enabled);
     }
 
-    /// @notice Claim settled proceeds. Opening a position never spends this balance.
+    /// @notice Claim a failed automatic payout. Opening a position never spends this balance.
     function withdrawCollateral(address token, uint256 amount) external nonReentrant {
         if (amount > balances[token][msg.sender]) revert InsufficientBalance();
         balances[token][msg.sender] -= amount;
-        _send(token, amount);
+        _send(token, msg.sender, amount);
         emit CollateralWithdrawn(token, msg.sender, amount);
     }
 
@@ -165,7 +170,7 @@ contract CoinMarginVault is ReentrancyGuard {
         if (assets > availableLiquidity[token]) revert InsufficientLiquidity();
         lpToken[token].burn(msg.sender, shares);
         availableLiquidity[token] -= assets;
-        _send(token, assets);
+        _send(token, msg.sender, assets);
         emit LiquidityWithdrawn(token, assets);
         emit LiquidityRedeemed(token, msg.sender, assets, shares);
     }
@@ -173,7 +178,7 @@ contract CoinMarginVault is ReentrancyGuard {
     function withdrawPlatformFees(address token, uint256 amount) external onlyOwner nonReentrant {
         if (amount > platformFees[token]) revert InsufficientBalance();
         platformFees[token] -= amount;
-        _send(token, amount);
+        _send(token, msg.sender, amount);
         emit PlatformFeesWithdrawn(token, amount);
     }
 
@@ -208,7 +213,7 @@ contract CoinMarginVault is ReentrancyGuard {
         emit CollateralLocked(id, token, trader, amount, usdMargin);
     }
 
-    /// @dev Uses the entry conversion ratio. Crediting balances keeps settlement independent of ERC20 transfers.
+    /// @dev The locked token and entry conversion ratio apply even if the owner disables new orders.
     function settle(bytes32 id, address trader, uint256 margin, uint256 payout, uint256 platformFee)
         external
         onlyDex
@@ -225,10 +230,25 @@ contract CoinMarginVault is ReentrancyGuard {
         reservedLiquidity[token] -= position.reservedProfit;
         availableLiquidity[token] += amount + position.reservedProfit - tokenPayout - tokenFee;
         platformFees[token] += tokenFee;
-        balances[token][trader] += tokenPayout;
         position.payout = tokenPayout;
         emit CollateralSettled(id, token, trader, tokenPayout, tokenFee);
+
+        if (tokenPayout != 0) {
+            // Isolate the transfer so even a partial or taxed transfer rolls back before a claim is credited.
+            try this.paySettlement{gas: AUTO_PAYOUT_GAS}(token, trader, tokenPayout) {
+                emit CollateralWithdrawn(token, trader, tokenPayout);
+            } catch {
+                balances[token][trader] += tokenPayout;
+                emit CollateralPayoutDeferred(id, token, trader, tokenPayout);
+            }
+        }
         return true;
+    }
+
+    /// @dev Only callable from settle, under its reentrancy guard.
+    function paySettlement(address token, address trader, uint256 amount) external {
+        if (msg.sender != address(this)) revert Unauthorized();
+        _send(token, trader, amount);
     }
 
     function _receive(address token, address from, uint256 amount) private {
@@ -239,15 +259,15 @@ contract CoinMarginVault is ReentrancyGuard {
         if (asset.balanceOf(address(this)) != beforeBalance + amount) revert UnsupportedTransfer();
     }
 
-    function _send(address token, uint256 amount) private {
+    function _send(address token, address recipient, uint256 amount) private {
         if (amount == 0) revert InvalidAmount();
         IERC20 asset = IERC20(token);
         uint256 beforeBalance = asset.balanceOf(address(this));
-        uint256 beforeRecipientBalance = asset.balanceOf(msg.sender);
-        asset.safeTransfer(msg.sender, amount);
+        uint256 beforeRecipientBalance = asset.balanceOf(recipient);
+        asset.safeTransfer(recipient, amount);
         if (
             asset.balanceOf(address(this)) != beforeBalance - amount
-                || asset.balanceOf(msg.sender) != beforeRecipientBalance + amount
+                || asset.balanceOf(recipient) != beforeRecipientBalance + amount
         ) revert UnsupportedTransfer();
     }
 }

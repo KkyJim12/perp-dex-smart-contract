@@ -30,8 +30,8 @@ does not revoke token allowances.
    same token from usdc(). When deploying individually, each market owner
    calls setTradingSessionDelegate once. This authority is permanent. The owner
    must select the reviewed implementation before exposing a market to users.
-4. Apply the backend Settings migration 20261005000001 on shared databases.
-   The standalone backoffice equivalent is 024_settings_trading_key.sql.
+4. Run `npm run db:migrate` in `perp-dex-backend` to apply the
+   [trading-key settings migration](../../perp-dex-backend/src/migrations/20261005000001-add-trading-key-session-delegate.js).
    Publish the matching market ABIs, configure the funded backend relayer and
    deploy the API before exposing the new setting. Set tradingSessionDelegateAddress
    to the registry in Pyth network settings. Keep tradingAccount7702Address

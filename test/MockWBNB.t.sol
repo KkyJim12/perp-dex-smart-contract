@@ -146,11 +146,9 @@ contract MockWBNBTest is AtlasSignedTest {
         vm.warp(block.timestamp + 1);
         updates[0] = pyth.createPriceFeedUpdateData(bnbFeed, 630e8, 0, -8, 630e8, 0, uint64(block.timestamp));
         perp.closePosition{value: 1}(id, updates);
-        uint256 payout = pythVault.balances(address(token), pythTrader);
-        assertGt(payout, 0.1 ether);
-        pythVault.withdrawCollateral(address(token), payout);
         vm.stopPrank();
-        assertEq(token.balanceOf(pythTrader), payout);
+        assertEq(token.balanceOf(pythTrader), 0.14825 ether);
+        assertEq(pythVault.balances(address(token), pythTrader), 0);
         assertEq(pythVault.reservedLiquidity(address(token)), 0);
         assertEq(perp.getPoolValue(), 0);
     }
@@ -194,11 +192,8 @@ contract MockWBNBTest is AtlasSignedTest {
             abi.encodeCall(dex.closePosition, (id)),
             _payloadWithKey(signerKey, BNB, 630e18, block.timestamp)
         );
-        uint256 payout = vault.balances(address(token), trader);
-        assertGt(payout, 0.1 ether);
-        vm.prank(trader);
-        vault.withdrawCollateral(address(token), payout);
-        assertEq(token.balanceOf(trader), payout);
+        assertEq(token.balanceOf(trader), 0.14825 ether);
+        assertEq(vault.balances(address(token), trader), 0);
         assertEq(
             token.balanceOf(address(vault)),
             vault.availableLiquidity(address(token)) + vault.platformFees(address(token))

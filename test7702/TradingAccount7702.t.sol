@@ -6,6 +6,7 @@ import {TradingAccount7702} from "../src/TradingAccount7702.sol";
 import {DeployTradingAccount7702} from "../script/DeployTradingAccount7702.s.sol";
 import {MockUSDC} from "../src/MockUSDC.sol";
 import {PerpDex} from "../src/PerpDex.sol";
+import {CoinMarginVault} from "../src/CoinMarginVault.sol";
 import {ppUSDC} from "../src/ppUSDC.sol";
 import {PredictionMarketAMM} from "../src/PredictionMarketAMM.sol";
 import {OptionAMM} from "../src/OptionAMM.sol";
@@ -451,6 +452,54 @@ contract TradingAccount7702MarketsTest is Test {
             1_000_000,
             abi.encodeCall(option.buy, (0, 1_000e6, 100e18, premium, block.timestamp, new bytes[](0)))
         );
+    }
+
+    function _sponsorCoinTrade(TradingAccount7702.Call[] memory calls) private {
+        uint256 nonce = account.nonce();
+        uint256 deadline = block.timestamp + 90;
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(KEY, account.batchDigest(calls, nonce, deadline, sponsor, FEE));
+        vm.prank(sponsor);
+        account.executeSigned{value: FEE, gas: 950_000}(calls, nonce, deadline, sponsor, abi.encodePacked(r, s, v));
+    }
+
+    function testSponsoredCoinMarginLifecycle() public {
+        CoinMarginVault vault = perp.coinMarginVault();
+        MockUSDC coin = new MockUSDC();
+        vault.configureCollateral(address(coin), bytes32(uint256(2)), true);
+        coin.ownerMint(address(this), 10e6);
+        coin.approve(address(vault), 10e6);
+        vault.depositLiquidity(address(coin), 10e6, 10e6);
+        coin.ownerMint(owner, 1e6);
+        vm.roll(block.number + 1);
+        bytes[] memory proofs = new bytes[](2);
+        proofs[0] = hex"01";
+        proofs[1] = hex"02";
+        CoinMarginVault.Order memory order = CoinMarginVault.Order(address(coin), 1e6, 100e6, 5, true, 0, 0);
+        TradingAccount7702.Call[] memory calls = new TradingAccount7702.Call[](2);
+        calls[0] =
+            TradingAccount7702.Call(address(coin), 0, 65_000, abi.encodeCall(coin.approve, (address(vault), 1e6)));
+        calls[1] = TradingAccount7702.Call(
+            address(perp), FEE, 750_000, abi.encodeCall(perp.openPositionWithCollateral, ("BTC_USD", order, proofs))
+        );
+        _sponsorCoinTrade(calls);
+        (bytes32 id,,, uint256 margin,,,,,,,,,,,,) = perp.positions(owner, 0);
+        assertEq(margin, 100e6);
+        assertEq(coin.balanceOf(owner), 0);
+        assertEq(coin.allowance(owner, address(vault)), 0);
+        assertEq(usdc.balanceOf(owner), 5_000e6);
+        calls = new TradingAccount7702.Call[](1);
+        calls[0] = TradingAccount7702.Call(
+            address(perp), FEE, 650_000, abi.encodeCall(perp.modifyTpSl, (id, 120, 90, proofs))
+        );
+        _sponsorCoinTrade(calls);
+        calls[0].data = abi.encodeCall(perp.closePosition, (id, proofs));
+        _sponsorCoinTrade(calls);
+        assertEq(account.nonce(), 3);
+        assertEq(owner.balance, 0);
+        assertEq(coin.balanceOf(owner), 1e6);
+        assertEq(coin.balanceOf(sponsor), 0);
+        assertEq(vault.balances(address(coin), owner), 0);
+        assertEq(sponsor.balance, 1 ether - 3 * FEE);
     }
 
     function testIndividualSponsoredTradesWithinRelayLimits() public {

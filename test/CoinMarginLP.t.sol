@@ -7,10 +7,24 @@ import {CoinMarginVault} from "../src/CoinMarginVault.sol";
 import {CoinMarginLP} from "../src/CoinMarginLP.sol";
 
 contract PoolAsset is ERC20 {
+    bool public taxTransfers;
+
     constructor() ERC20("Wrapped BNB", "WBNB") {}
 
     function mint(address to, uint256 assets) external {
         _mint(to, assets);
+    }
+
+    function setTax(bool enabled) external {
+        taxTransfers = enabled;
+    }
+
+    function transfer(address to, uint256 amount) public override returns (bool) {
+        if (taxTransfers) {
+            _burn(msg.sender, 1);
+            amount -= 1;
+        }
+        return super.transfer(to, amount);
     }
 }
 
@@ -108,9 +122,9 @@ contract CoinMarginLPTest is Test {
         vm.prank(bob);
         vault.redeemLiquidity(token, 10 ether, 9.51 ether);
         assertEq(vault.totalLiquidity(token), 0);
-        assertEq(asset.balanceOf(address(vault)), 1.98 ether);
-        vm.prank(trader);
-        vault.withdrawCollateral(token, 1.965 ether);
+        assertEq(asset.balanceOf(trader), 100.965 ether);
+        assertEq(vault.balances(token, trader), 0);
+        assertEq(asset.balanceOf(address(vault)), 0.015 ether);
         vault.withdrawPlatformFees(token, 0.015 ether);
         assertEq(asset.balanceOf(address(vault)), 0);
     }
@@ -145,14 +159,20 @@ contract CoinMarginLPTest is Test {
         vm.stopPrank();
     }
 
-    function testDustLossRequiresFreshSharesAndPreservesTraderClaim() public {
+    function testDustLossRequiresFreshSharesAndPreservesDeferredPayout() public {
         // A maximum win of two microdollars rounds both protocol fees to zero.
         _deposit(alice, 2e12, 2e12);
         CoinMarginVault.Order memory order = CoinMarginVault.Order(token, 1e12, 0, 10, true, 0, 0);
         assertEq(vault.lockCollateral(ID, trader, order, 1, 0, 2e18), 1);
         vault.configureCollateral(token, FEED, true);
         assertEq(address(vault.lpToken(token)), address(lp));
+        asset.setTax(true);
         vault.settle(ID, trader, 1, 3, 0);
+        // An inexact payout must roll back the burn and transfer before crediting the full claim.
+        assertEq(asset.balanceOf(address(vault)), 3e12);
+        assertEq(asset.balanceOf(trader), 100 ether - 1e12);
+        assertEq(vault.balances(token, trader), 3e12);
+        asset.setTax(false);
         assertEq(vault.totalLiquidity(token), 0);
         vm.expectRevert(CoinMarginVault.InvalidAmount.selector);
         vm.prank(bob);
@@ -165,7 +185,19 @@ contract CoinMarginLPTest is Test {
         assertEq(next.balanceOf(bob), 1 ether);
         vm.prank(trader);
         vault.withdrawCollateral(token, 3e12);
+        assertEq(vault.balances(token, trader), 0);
+        assertEq(asset.balanceOf(trader), 100 ether + 2e12);
         assertEq(asset.balanceOf(address(vault)), 1 ether);
+    }
+
+    function testOnlyVaultCanInitiateAutomaticPayment() public {
+        _deposit(alice, 2 ether, 2 ether);
+        vm.expectRevert(CoinMarginVault.Unauthorized.selector);
+        vm.prank(trader);
+        vault.paySettlement(token, trader, 1 ether);
+        vm.expectRevert(CoinMarginVault.Unauthorized.selector);
+        vault.paySettlement(token, trader, 1 ether);
+        assertEq(asset.balanceOf(address(vault)), 2 ether);
     }
 
     function testRejectsInexactLPTransferAndStandaloneTraderDeposit() public {

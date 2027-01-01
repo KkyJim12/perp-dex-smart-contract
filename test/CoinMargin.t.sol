@@ -29,6 +29,13 @@ contract CoinMarginTestToken is ERC20 {
 }
 
 contract CoinMarginTest is AtlasSignedTest {
+    event CollateralSettled(
+        bytes32 indexed positionId, address indexed token, address indexed trader, uint256 payout, uint256 platformFee
+    );
+    event CollateralWithdrawn(address indexed token, address indexed trader, uint256 amount);
+    event CollateralPayoutDeferred(
+        bytes32 indexed positionId, address indexed token, address indexed trader, uint256 amount
+    );
     event CollateralDeposited(address indexed token, address indexed trader, uint256 amount);
     event CollateralLocked(
         bytes32 indexed positionId, address indexed token, address indexed trader, uint256 amount, uint256 usdMargin
@@ -64,7 +71,7 @@ contract CoinMarginTest is AtlasSignedTest {
         vm.deal(trader, 1 ether);
     }
 
-    function testPythStockProfitAndWithdrawalUseEntryConversion() public {
+    function testPythStockProfitPaidAtEntryConversionEvenAfterDisable() public {
         CoinMarginVault vault = perp.coinMarginVault();
         assertTrue(vault.supportsWalletFunding());
         assertEq(vault.balances(address(stock), trader), 0);
@@ -84,11 +91,16 @@ contract CoinMarginTest is AtlasSignedTest {
         vault.configureCollateral(address(stock), STOCK, false);
         vm.warp(block.timestamp + 61);
         bytes[] memory updates = _pythMarket(55_000e8);
+        vm.expectEmit(true, true, true, true, address(vault));
+        emit CollateralSettled(id, address(stock), trader, 1_965_000, 15_000);
+        vm.expectEmit(true, true, false, true, address(vault));
+        emit CollateralWithdrawn(address(stock), trader, 1_965_000);
         vm.prank(trader);
         perp.closePosition{value: 1}(id, updates);
 
-        // $200 trading profit, $7 total fee, credited at $200 per collateral token.
-        assertEq(vault.balances(address(stock), trader), 1_965_000);
+        // $200 trading profit, $7 total fee, paid at $200 per collateral token.
+        assertEq(stock.balanceOf(trader), 1_965_000);
+        assertEq(vault.balances(address(stock), trader), 0);
         assertEq(vault.platformFees(address(stock)), 15_000);
         assertEq(vault.availableLiquidity(address(stock)), 9_020_000);
         assertEq(perp.getPoolValue(), 0);
@@ -96,9 +108,29 @@ contract CoinMarginTest is AtlasSignedTest {
         (longOI,,) = perp.getOpenInterest(PAIR);
         assertEq(longOI, 0);
 
+        vm.expectRevert(CoinMarginVault.InsufficientBalance.selector);
         vm.prank(trader);
-        vault.withdrawCollateral(address(stock), 1_965_000);
-        assertEq(stock.balanceOf(trader), 1_965_000);
+        vault.withdrawCollateral(address(stock), 1);
+    }
+
+    function testPythLossPaysLockedAddressDespiteMatchingSymbolAndFeed() public {
+        CoinMarginVault vault = perp.coinMarginVault();
+        bytes32 id = _openPyth();
+        CoinMarginTestToken other = new CoinMarginTestToken("AAPLX", 6);
+        vm.expectRevert(CoinMarginVault.Unauthorized.selector);
+        vm.prank(trader);
+        vault.configureCollateral(address(other), STOCK, true);
+        _fund(vault, other, STOCK, 10e6, 0);
+        vm.warp(block.timestamp + 1);
+        bytes[] memory updates = _pythMarket(47_500e8);
+        vm.prank(trader);
+        perp.closePosition{value: 1}(id, updates);
+
+        assertEq(stock.balanceOf(trader), 500_000);
+        assertEq(vault.totalLiquidity(address(stock)), 10_500_000);
+        assertEq(other.balanceOf(trader), 0);
+        assertEq(other.balanceOf(address(vault)), 10e6);
+        assertEq(usdc.balanceOf(trader), 0);
         assertEq(vault.balances(address(stock), trader), 0);
     }
 
@@ -133,7 +165,8 @@ contract CoinMarginTest is AtlasSignedTest {
     function testPythEmergencyCloseIncludesCoinTraderWithoutUsername() public {
         _openPyth();
         perp.closeAllPositions();
-        assertEq(perp.coinMarginVault().balances(address(stock), trader), 1e6);
+        assertEq(stock.balanceOf(trader), 1e6);
+        assertEq(perp.coinMarginVault().balances(address(stock), trader), 0);
     }
 
     function testAtlasRequiresBothFreshSignedFeedsAndSettlesTakeProfit() public {
@@ -159,7 +192,9 @@ contract CoinMarginTest is AtlasSignedTest {
             abi.encodeCall(atlas.triggerTpSl, (trader, id)),
             _payload(BTC, 65_000e18, block.timestamp)
         );
-        assertEq(atlas.coinMarginVault().balances(address(weth), trader), quotedAmount);
+        assertEq(weth.balanceOf(trader), quotedAmount);
+        assertEq(weth.balanceOf(address(this)), 0);
+        assertEq(atlas.coinMarginVault().balances(address(weth), trader), 0);
         assertEq(atlas.coinMarginVault().platformFees(address(weth)), 0.003e18);
         assertEq(atlas.getPoolValue(), 0);
     }
@@ -180,10 +215,16 @@ contract CoinMarginTest is AtlasSignedTest {
         assertEq(vault.availableLiquidity(address(weth)), 1.8e18);
     }
 
-    function testPythRequiresFullWalletAllowanceEvenWithSettledPayout() public {
-        _openPyth();
-        perp.closeAllPositions();
+    function testPythFailedPayoutRemainsClaimableAndCannotFundAnotherTrade() public {
+        bytes32 id = _openPyth();
         CoinMarginVault vault = perp.coinMarginVault();
+        vm.mockCallRevert(address(stock), abi.encodeCall(stock.transfer, (trader, 1e6)), "blocked");
+        vm.expectEmit(true, true, true, true, address(vault));
+        emit CollateralPayoutDeferred(id, address(stock), trader, 1e6);
+        perp.closeAllPositions();
+        vm.clearMockedCalls();
+        assertEq(stock.balanceOf(trader), 0);
+        assertEq(vault.reservedLiquidity(address(stock)), 0);
         assertEq(stock.allowance(trader, address(vault)), 0);
         stock.mint(trader, 1e6);
         bytes[] memory updates = _pythMarket(50_000e8);
@@ -200,6 +241,10 @@ contract CoinMarginTest is AtlasSignedTest {
         assertEq(stock.balanceOf(trader), 0);
         assertEq(vault.balances(address(stock), trader), 1e6);
         assertEq(stock.balanceOf(address(vault)), 12e6);
+        vm.prank(trader);
+        vault.withdrawCollateral(address(stock), 1e6);
+        assertEq(stock.balanceOf(trader), 1e6);
+        assertEq(vault.balances(address(stock), trader), 0);
     }
 
     function testAtlasMissingApprovalLeavesVaultUntouched() public {

@@ -52,6 +52,14 @@ settlement. Pair size and leverage are checked against the six-decimal USD
 value at entry. Payouts and fees convert back using that entry ratio, so the
 USD value of the tokens received can change with the collateral price.
 
+The DEX owner can register an ERC-20 directly on that DEX's vault with
+`configureCollateral(token, feedId, true)`. Use the token contract address
+on the selected chain and its USD feed (Pyth `bytes32` or Atlas `bytes4`
+right-padded with zeros to `bytes32`). The vault reads the token's decimals
+and creates its LP pool. Fund the pool in the same token before trading.
+The backoffice catalog is separate and must match the on-chain registration.
+The deployment script below is an alternative for the assets it supports.
+
 1. Set the target DEX addresses and the token addresses and feed IDs in
    `.env`. On [BNB Smart Chain](docs/perpdex-atlas.md#bnb-smart-chain),
    [.env.example](.env.example) includes MockWBNB settings for Pyth and Atlas.
@@ -94,9 +102,16 @@ USD value of the tokens received can change with the collateral price.
 6. Use the existing close, TP/SL and liquidation calls with the traded
    market's oracle feed. `ClosePosition` and the DEX position getter report
    six-decimal USD amounts. `CollateralSettled` and the Coin-M vault's
-   `positions` getter report token amounts. Traders can redeem settled
-   balances with `withdrawCollateral(token, amount)`. Unclaimed payouts
-   cannot fund a new position.
+   `positions` getter report token amounts. The vault automatically sends
+   positive net proceeds to the trader in the exact ERC-20 locked at entry,
+   including on TP/SL and owner closes. A successful transfer emits
+   `CollateralWithdrawn` after `CollateralSettled`. A zero payout sends nothing.
+7. If the automatic transfer fails, exceeds its 100,000 gas budget or moves
+   an inexact amount, the vault rolls back the transfer and emits
+   `CollateralPayoutDeferred`. The position still closes. Check
+   `balances(token, trader)` and call `withdrawCollateral(token, amount)` from
+   the trader's wallet when exact transfers are possible. This balance cannot
+   fund a new order. Older vaults may require a claim for every payout.
 
 Use fixed-balance tokens that transfer the exact requested amount and permit
 the vault and participants to send and receive the token. Coin-M liquidity
